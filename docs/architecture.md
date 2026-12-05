@@ -64,7 +64,7 @@ The rest of this section is planned.
 
 `kensa` opens its own copy of the helper, `/app/libexec/kensa-helper`, and calls `HostCommand` of `org.freedesktop.Flatpak.Development` with that file as fd 4 and one end of a socket pair as fd 3, running `/proc/self/fd/4 serve`. A restart after a Flatpak update therefore still runs the build of the running deploy; if that start fails, Kensa runs the helper from the deploy's path instead. The `WATCH_BUS` flag makes the session helper signal the helper when `kensa` goes away, and the helper also exits at the end of file on fd 3.
 
-The helper speaks first. Its `Hello` carries the protocol version, the build, its limits and the capabilities it found on the host (cgroup v2, pidfds, a reachable system bus, the host tools in `PATH`, the page size and others), which the interface turns into features it shows, hides or explains. No `Hello` within 3 s counts as a failed start.
+The helper speaks first. Its `Hello` carries the protocol version, the build, the frame caps, what the interface checks about the helper's own start (its PID and name, fd 4, the `--host-path` inode check) and the capabilities it found on the host (cgroup v2, pidfds, a reachable system bus, the host tools in `PATH`, the page size and others), which the interface turns into features it shows, hides or explains. No `Hello` within 3 s counts as a failed start.
 
 ### Samples
 
@@ -102,7 +102,7 @@ The rules bind every change to `helper/`, to the protocol and to the code of the
 | Process identity | A process is its PID and its start time (field 22 of `/proc/<pid>/stat`). The helper opens a pidfd first (`pidfd_open`), then reads and compares the start time, then acts through the pidfd (`pidfd_send_signal`). For calls with no pidfd variant (`setpriority`, `sched_setaffinity`, `ioprio_set`) it acts by PID and then checks through the pidfd that the process is still alive, answering `IdentityChanged` otherwise |
 | No pidfd, no action | Without `pidfd_open` (Linux before 5.3) every action is refused with `Unsupported`; there is no fallback to bare PIDs |
 | Protected processes | PID 1, PID 2, kernel threads, the helper and its children, and every process in Kensa's own scope (`app-flatpak-io.github.the_beper.kensa-*.scope`) are refused with `Protected` |
-| Bounds | Frames are capped at 64 KiB toward the helper and 16 MiB from it, both announced in `Hello`; a larger length prefix closes the connection, and every decoder on both sides allocates within the frame it reads. A `cmdline` is cut at 32 KiB, and environments, maps and tool output have a cap per part |
+| Bounds | Frames are capped at 64 KiB toward the helper and 16 MiB from it, both announced in `Hello`; a larger length prefix closes the connection, and every decoder on both sides allocates within the frame it reads. The app reads at most `min(announced cap, 16 MiB)` and reads the first frame, `Hello`, under a fixed 64 KiB (`LocalFrameCap` and `HelloFrameCap` in `src/protocol/Frame.h`). The helper cuts text before it sends it and the app cuts again when it stores it: `comm` at 64 bytes, `exe` and cgroup paths at 4 KiB, a `cmdline` at 32 KiB, user names at 256 bytes and app texts at 1 KiB. The app refuses a whole sample, leaving its store untouched, that names a slot at or above 65,536 or beyond the rows plus the new ones, frees or lists a slot twice, adds a row on a live slot, has columns of different lengths or a state byte above 127, or has more than 65,536 new processes, 4,096 users or 4,096 apps (counted on the wire, before QtProtobuf makes an object for each entry). Environments, maps and tool output will have a cap per part |
 | Deadlines | Every request has one: 5 s for D-Bus calls, 10 s for host tools, and none while an authorisation prompt is open, which the user can cancel. Reads that can block (a process stuck in the kernel, a dead network mount) run off the sampling thread with a deadline of their own |
 | Allow lists | Signals TERM, KILL, STOP, CONT, HUP, INT, USR1 and USR2; nice from -20 to 19; affinity within the possible CPUs; I/O classes and levels within range; unit names by systemd's rules |
 | Text from other users | `comm`, `cmdline`, the `exe` target, environments, maps, fd targets and other users' cgroup paths cross the protocol as bytes and are parsed only in the interface, and so is the JSON of host tools and services (journal entries, userdb records). The interface shows such text as plain text only; `tests/test_qml_text_sources.cpp` keeps rich-text properties to translated literals |
@@ -111,23 +111,25 @@ The rules bind every change to `helper/`, to the protocol and to the code of the
 | Start | The helper closes fd 4 (its own file) at once, sets its process name, and drops `LD_PRELOAD` and `LD_LIBRARY_PATH` before it starts any host tool |
 | Panics | Parsers return errors. Clippy's `unwrap_used`, `expect_used` and `indexing_slicing` are denied, and the `helper` profile the Flatpak builds with has `panic = "abort"`, so a panic that slips through ends the helper and the restart path takes over |
 | `unsafe` | Forbidden in the whole crate for now. When the raw system calls arrive (`pidfd_open`, `pidfd_send_signal`, `ioprio_set` and the others without a safe wrapper), they live in one `sys` module, each `unsafe` block with a `// SAFETY:` comment, and `unsafe` stays forbidden everywhere else |
-| Libraries | The standard library; `zbus` with only the `proxy` and `default-rt` features (its own single-threaded runtime, so no tokio and no async-io) and `zruntime`, that runtime, named only to put a deadline on each wait, both behind the `spikes` feature until the systemd client is written; later `prost` and `libc`; any other crate needs a reason in review and a row in [THIRD_PARTY.md](../THIRD_PARTY.md). `deny.toml` checks licenses, sources and advisories of the whole graph. No NSS and no `dlopen`: the helper reads `/etc/passwd` and asks the userdb socket for user names |
+| Libraries | The standard library; `zbus` with only the `proxy` and `default-rt` features (its own single-threaded runtime, so no tokio and no async-io) and `zruntime`, that runtime, named only to put a deadline on each wait, both behind the `spikes` feature until the systemd client is written; `prost` for the protocol messages (with `prost-build` at build time), and later `libc`; any other crate needs a reason in review and a row in [THIRD_PARTY.md](../THIRD_PARTY.md). `deny.toml` checks licenses, sources and advisories of the whole graph. No NSS and no `dlopen`: the helper reads `/etc/passwd` and asks the userdb socket for user names |
 | Hardware | The helper never wakes a runtime-suspended GPU: it reads the device's `power/runtime_status` before any other file of it |
 | Files | The helper writes only the `Hidden=true` autostart copies the user asks for, and keeps no state on the host, so nothing of it outlives an uninstall |
 | Documentation | A change of the boundary updates this page and [SECURITY.md](../SECURITY.md) in the same change |
 
 ## Protocol rules
 
-`protocol/kensa.proto` (planned) is the only description of the contract between the two programs. `prost-build` generates the Rust side and `qt_add_protobuf` the C++ side, both with the SDK's `protoc`, and no generated code is committed.
+`protocol/kensa.proto` is the only description of the contract between the two programs. `prost-build` generates the Rust side in `helper/build.rs` and `qt_add_protobuf` the C++ side, both with the `protoc` of the SDK or the build image (`PROTOC` or the `PATH`), and no generated code is committed. The schema is a draft until the first release tag: it has `Hello`, `Configure`, `Sample` and `Ack`, and the requests come with the features that need them.
 
 | Rule | Detail |
 | --- | --- |
-| Framing | A 4-byte little-endian length, then one protobuf `Envelope`: a `oneof` of `Hello`, `Configure`, `Sample`, `Ack`, `Request`, `Reply` and `Event` |
+| Framing | A 4-byte little-endian length, then one protobuf `Envelope`: a `oneof` of `Hello`, `Configure`, `Sample` and `Ack`, and later `Request`, `Reply` and `Event`; `helper/src/frame.rs` reads and writes it, `src/protocol/Frame.h` only splits frames off a buffer, and the caps travel in `Hello` |
 | Package | `kensa.v1`; a change that breaks the wire creates `kensa.v2` and raises the major version in `Hello` |
 | Field numbers | Never reused or retyped; a removed field becomes `reserved` |
 | Additions | Raise the minor version; an older peer skips the fields it does not know |
-| Golden frames | `protocol/golden/` holds frames recorded from fixtures, each with a text rendering. Rust tests write them only when asked and C++ tests decode them, so a schema change fails both sides until the frames are regenerated on purpose |
-| Shared values | Values both sides need, such as the frame caps and the deadlines, travel in `Hello`, never as constants repeated in two languages |
+| Golden frames | `protocol/golden/` holds one `.bin` frame and one `.txt` rendering per case: `hello`, `configure`, `ack`, two small samples built in code with the awkward bytes of real hosts (NUL, quote, backslash, newline, invalid UTF-8) and a slot that is freed and reused, and two samples recorded on a desktop host with the names, command lines, cgroup paths and user names replaced. The Rust tests write them only with `KENSA_UPDATE_GOLDEN=1` (the recorded ones also need `KENSA_RECORDED_DIR`, see `helper/src/golden.rs`) and check the others against the code; the C++ test `protocol` decodes every frame, renders it the same way and compares with the text, and QtProtobuf writes each envelope back to the bytes prost wrote. A schema change fails both sides until the frames are regenerated on purpose |
+| Generator versions | Observed on 2026-12-05, not guaranteed: the build image has `protoc` 3.19 and the SDK 35.1, both gave a byte-identical descriptor set for `kensa.proto`, and the SDK's and the image's `qtprotobufgen` gave identical C++ |
+| Decoding cost | The C++ side decodes with QtProtobuf into the flat row table `SampleStore`, which applies the new processes, the freed slots and the columns, and reports the changed slots and roles as one update per sample. `test_protocol_bench` times decode plus apply of a steady sample at 1,000 and 5,000 processes; `KENSA_BENCH_ENFORCE=1` fails it above 2 ms at 1,000 (use a Release build). A hand-written decoder is not needed |
+| Shared values | Values both sides need, such as the frame caps and the deadlines, travel in `Hello`, never as constants repeated in two languages; the local safety bounds of each side (the text cuts and the store limits of the Bounds rule above) are the exception |
 | One build | The helper started for a run comes from the same deploy as the interface, and `Hello` carries its build; a mismatch is a bug and is shown as one |
 
 ## Code map
@@ -138,8 +140,10 @@ What exists today:
 | --- | --- |
 | `src/main.cpp` | The entry point: `QApplication` with the `org.kde.desktop` style unless another is set, `KAboutData`, the translation domain `kensa`, the single instance (`KDBusService::Unique`), then `Main` from the QML module `org.kde.kensa`; it also takes the PNG renders of `build/dev-run.sh --shots=` |
 | `src/qml/` | `Main.qml`, the window with a placeholder page, built into the static library `kensa_ui` |
-| `helper/` | The Rust package `kensa-helper`, the one member of the Cargo workspace at the root: `--version`, `self-test`, which prints `key=value` lines (architecture, kernel release, whether it runs in a Flatpak sandbox, the PIDs it sees, cgroup v2), and `bus.rs`, the zbus client of the two spike commands, tested against a fake systemd in `helper/tests/` |
-| `tests/` | The UI harness `UiHarness.h` (the real `Main` offscreen, where any Qt warning fails the test), `test_ui_shell.cpp`, `test_qml_text_sources.cpp`, `shell_smoke.py` (the binary started offscreen), `test_repo_consistency.py` (repository rules) and `tooling/` (tests of the build and CI scripts) |
+| `helper/` | The Rust package `kensa-helper`, the one member of the Cargo workspace at the root: `--version`, `self-test`, which prints `key=value` lines (architecture, kernel release, whether it runs in a Flatpak sandbox, the PIDs it sees, cgroup v2) and `bus.rs`, the zbus client of the two spike commands, tested against a fake systemd in `helper/tests/`; its library has the generated messages (`build.rs`), the frames (`frame.rs`) and the builder of columnar samples (`sample.rs`) |
+| `protocol/` | `kensa.proto` and the golden frames |
+| `src/protocol/` | The static library `kensa_protocol`: the QtProtobuf classes, `nextFrame`, `SampleStore` (the row table and the per-sample diff) and `ProtobufDecoder` |
+| `tests/` | The UI harness `UiHarness.h` (the real `Main` offscreen, where any Qt warning fails the test), `test_ui_shell.cpp`, `test_qml_text_sources.cpp`, `test_protocol.cpp` and `test_protocol_bench.cpp`, `shell_smoke.py` (the binary started offscreen), `test_repo_consistency.py` (repository rules) and `tooling/` (tests of the build and CI scripts) |
 | `build/` | The build image and its wrapper, the checks, the Flatpak manifest and scripts, the CI helpers, listed in [CONTRIBUTING.md](../CONTRIBUTING.md#repository-layout) |
 | `po/`, `scripts/po.py` | The gettext catalogs (English and Italian) and their tooling |
 | `data/` | The desktop file, the AppStream metainfo and the icons |
@@ -148,7 +152,7 @@ Planned:
 
 | Path | Content |
 | --- | --- |
-| `protocol/` | `kensa.proto`, the golden frames and the field-number check |
+| `protocol/check_fields.py` | The field-number check against the last release tag |
 | `helper/src/` | The collectors (processes, system, disks, network, GPU, sensors, apps, users), the actions, the D-Bus client, the `sys` module, and the modes `serve`, `act` and `capture` |
 | `src/core/` | The static library `kensa_core`: the start and supervision of the helper (`HostLauncher`), the protocol client (`HelperClient`), the process and history stores |
 | `src/models/` | The tree and table models of processes, services, users and startup apps, and the sort proxy |

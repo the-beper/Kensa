@@ -1,0 +1,17 @@
+sample seq=1 monotonic_ns=1000000000 skipped=0
+system cpu_total_permille=312 cpu_kernel_permille=40 cpu_core_permille=[100,250,400,550] cpu_core_kernel_permille=[10,15,20,25] load1_centi=150 load5_centi=120 load15_centi=90 tasks_running=2 tasks_total=410
+memory total_kib=16000000 free_kib=4000000 available_kib=9000000 buffers_kib=1000 cached_kib=5000000 shmem_kib=60000 swap_total_kib=8000000 swap_free_kib=7900000
+user uid=0 name="root"
+user uid=1000 name="user1000"
+app slot=1 app_id="org.example.Editor" desktop_id="org.example.Editor.desktop" name="Example \xc3\xa8ditor" icon_name="accessories-text-editor"
+new slot=0 pid=1 start_time=5001 ppid=1 uid=0 kernel_thread=0 app_slot=0 comm="systemd" cmdline="/usr/lib/systemd/systemd\x00--user\x00" exe="/usr/bin/systemd" cgroup="/user.slice/user-1000.slice/session-1.scope"
+new slot=1 pid=2 start_time=5002 ppid=2 uid=0 kernel_thread=1 app_slot=0 comm="kthreadd" cmdline="" exe="" cgroup="/"
+new slot=2 pid=300 start_time=5300 ppid=1 uid=1000 kernel_thread=0 app_slot=1 comm="we\x22ird\x5cna\xffme" cmdline="/usr/bin/we\x22ird\x00line\x0abreak\x00\xff\xfe\x00" exe="/usr/bin/we\x22ird\x5cna\xffme" cgroup="/user.slice/user-1000.slice/session-1.scope"
+new slot=3 pid=301 start_time=5301 ppid=1 uid=1000 kernel_thread=0 app_slot=1 comm="bash" cmdline="-bash\x00" exe="/usr/bin/bash" cgroup="/user.slice/user-1000.slice/session-1.scope"
+new slot=4 pid=302 start_time=5302 ppid=1 uid=1000 kernel_thread=0 app_slot=1 comm="sleep" cmdline="sleep\x00100\x00" exe="/usr/bin/sleep" cgroup="/user.slice/user-1000.slice/session-1.scope"
+columns rows=5
+row slot=0 cpu_permille=3 rss_kib=2001 swap_kib=100 io_read_bps=3072 io_write_bps=0 threads=2 state="S" nice=-5 gpu_engine_ns=0
+row slot=1 cpu_permille=0 rss_kib=2002 swap_kib=200 io_read_bps=0 io_write_bps=0 threads=3 state="S" nice=-20 gpu_engine_ns=0
+row slot=2 cpu_permille=120 rss_kib=2300 swap_kib=0 io_read_bps=122880 io_write_bps=0 threads=1 state="R" nice=0 gpu_engine_ns=0
+row slot=3 cpu_permille=0 rss_kib=2301 swap_kib=100 io_read_bps=0 io_write_bps=0 threads=2 state="S" nice=0 gpu_engine_ns=0
+row slot=4 cpu_permille=0 rss_kib=2302 swap_kib=200 io_read_bps=0 io_write_bps=0 threads=3 state="D" nice=0 gpu_engine_ns=0

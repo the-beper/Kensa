@@ -1,0 +1,192 @@
+// SPDX-FileCopyrightText: 2026 Kensa contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The contract between the app and kensa-helper, one Envelope per frame (docs/architecture.md, Protocol)
+// A field number is never reused or retyped and a removed field becomes reserved; additions raise the minor version in Hello; text from the host (comm, cmdline, paths, user names) travels as bytes
+syntax = "proto3";
+
+package kensa.v1;
+
+message Envelope {
+  oneof body {
+    // helper to app
+    Hello hello = 1;
+    Sample sample = 3;
+    // app to helper
+    Configure configure = 2;
+    Ack ack = 4;
+  }
+}
+
+// The first frame, sent by the helper; the frame caps it announces are the only copy of those values, and Capabilities.sandboxed tells host from sandbox
+message Hello {
+  uint32 version_major = 1;
+  uint32 version_minor = 2;
+  // the commit the app passed in argv
+  string build = 3;
+  uint32 max_frame_to_helper = 4;
+  uint32 max_frame_from_helper = 5;
+  Capabilities capabilities = 6;
+  uint32 pid = 7;
+  // the process name the helper set for itself
+  bytes process_name = 8;
+  // whether the helper closed fd 4, its own file
+  bool fd4_closed = 9;
+  // the inode check of --host-path against /proc/self/exe
+  HostPathCheck host_path_check = 10;
+  // the helper's version string, such as 0.0.1
+  string version = 11;
+}
+
+enum HostPathCheck {
+  HOST_PATH_CHECK_UNCHECKED = 0;
+  HOST_PATH_CHECK_SAME = 1;
+  HOST_PATH_CHECK_DIFFERENT = 2;
+  HOST_PATH_CHECK_MISSING = 3;
+}
+
+// What the helper probed at start; the app maps it to features
+message Capabilities {
+  bool sandboxed = 1;
+  uint32 euid = 2;
+  bool cgroup_v2 = 3;
+  // the delegated subtree of the user, as a path under /sys/fs/cgroup
+  bytes cgroup_user_subtree = 4;
+  repeated bytes cgroup_controllers = 5;
+  bool hidepid = 6;
+  bool pidfd = 7;
+  bool userdb = 8;
+  bool system_bus = 9;
+  bool user_bus = 10;
+  bool journalctl = 11;
+  bool udevadm = 12;
+  bool pkexec = 13;
+  uint32 page_size = 14;
+  uint32 user_hz = 15;
+  uint32 cpus_possible = 16;
+  uint32 cpus_online = 17;
+  // seconds since the epoch
+  uint64 boot_time = 18;
+  bytes kernel_release = 19;
+}
+
+enum Profile {
+  // zero is the default of an unset field, so a Configure that leaves the profile out asks for foreground
+  PROFILE_FOREGROUND = 0;
+  PROFILE_HIDDEN = 1;
+  PROFILE_BACKGROUND = 2;
+}
+
+enum Column {
+  COLUMN_UNSPECIFIED = 0;
+  COLUMN_CPU = 1;
+  COLUMN_MEMORY = 2;
+  COLUMN_SWAP = 3;
+  COLUMN_IO = 4;
+  COLUMN_THREADS = 5;
+  COLUMN_STATE = 6;
+  COLUMN_NICE = 7;
+  COLUMN_GPU = 8;
+}
+
+// The app's answer to Hello; it may be sent again at any time, and a zero interval is Paused
+message Configure {
+  uint32 interval_ms = 1;
+  Profile profile = 2;
+  // the process columns the views show; a column that is not listed is not read
+  repeated Column process_columns = 3;
+  // locale for the names taken from desktop files
+  string locale = 4;
+}
+
+// The app has applied the sample with this seq
+message Ack {
+  uint64 seq = 1;
+}
+
+// One tick; the process part is columnar: strings travel once in new_processes and a steady sample carries numbers only, and the app applies gone before new_processes
+message Sample {
+  uint64 seq = 1;
+  uint64 monotonic_ns = 2;
+  // ticks the helper skipped because the previous sample was not acknowledged
+  uint32 skipped = 3;
+  System system = 4;
+  repeated User users = 5;
+  repeated App apps = 6;
+  repeated NewProcess new_processes = 7;
+  repeated uint32 gone = 8;
+  Columns columns = 9;
+}
+
+message System {
+  uint32 cpu_total_permille = 1;
+  uint32 cpu_kernel_permille = 2;
+  repeated uint32 cpu_core_permille = 3;
+  repeated uint32 cpu_core_kernel_permille = 4;
+  Memory memory = 5;
+  // load averages times 100
+  uint32 load1_centi = 6;
+  uint32 load5_centi = 7;
+  uint32 load15_centi = 8;
+  uint32 tasks_running = 9;
+  uint32 tasks_total = 10;
+}
+
+message Memory {
+  uint64 total_kib = 1;
+  uint64 free_kib = 2;
+  uint64 available_kib = 3;
+  uint64 buffers_kib = 4;
+  uint64 cached_kib = 5;
+  uint64 shmem_kib = 6;
+  uint64 swap_total_kib = 7;
+  uint64 swap_free_kib = 8;
+}
+
+message User {
+  uint32 uid = 1;
+  bytes name = 2;
+}
+
+// An application of the user's own units; slots start at 1
+message App {
+  uint32 slot = 1;
+  bytes app_id = 2;
+  bytes desktop_id = 3;
+  bytes name = 4;
+  bytes icon_name = 5;
+}
+
+// The static part of a process, sent when the helper first sees a (pid, start time); slots are dense integers
+message NewProcess {
+  // the lowest free slot, so the slots in use never pass the rows the app holds plus the new ones of this sample
+  uint32 slot = 1;
+  uint32 pid = 2;
+  // clock ticks since boot
+  uint64 start_time = 3;
+  uint32 ppid = 4;
+  uint32 uid = 5;
+  bool kernel_thread = 6;
+  bytes comm = 7;
+  // arguments separated by NUL
+  bytes cmdline = 8;
+  bytes exe = 9;
+  bytes cgroup = 10;
+  // zero for none
+  uint32 app_slot = 11;
+}
+
+// Packed arrays indexed by position: slot is always there and every other column is empty or has as many entries as slot
+message Columns {
+  repeated uint32 slot = 1;
+  repeated uint32 cpu_permille = 2;
+  repeated uint64 rss_kib = 3;
+  repeated uint64 swap_kib = 4;
+  repeated uint64 io_read_bps = 5;
+  repeated uint64 io_write_bps = 6;
+  repeated uint32 threads = 7;
+  // one ASCII character per entry
+  bytes state = 8;
+  repeated sint32 nice = 9;
+  repeated uint64 gpu_engine_ns = 10;
+}

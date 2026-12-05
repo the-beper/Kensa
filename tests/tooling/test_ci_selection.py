@@ -64,6 +64,17 @@ class ChangeSelection(unittest.TestCase):
                 self.assertIn("code=true packaging=true", self.selection())
                 self.git("reset", "-q", "--hard", self.base)
 
+    def test_the_schema_requires_the_packaging_and_the_golden_frames_do_not(self) -> None:
+        # helper/build.rs reads the .proto; the frames of protocol/golden are only test inputs
+        self.commit_file("protocol/kensa.proto")
+        self.assertIn("code=true packaging=true", self.selection())
+        self.git("reset", "-q", "--hard", self.base)
+        for path in ("protocol/golden/hello.bin", "protocol/golden/hello.txt"):
+            with self.subTest(path=path):
+                self.commit_file(path)
+                self.assertIn("code=true packaging=false", self.selection())
+                self.git("reset", "-q", "--hard", self.base)
+
     def test_the_notices_the_app_installs_require_the_packaging(self) -> None:
         # build/license-files.txt lists them: prose to read, but part of the bundle
         for path in ("LICENSE", "THIRD_PARTY.md", "third_party/crate-licenses.txt"):

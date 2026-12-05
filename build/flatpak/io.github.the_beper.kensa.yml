@@ -34,6 +34,8 @@ modules:
     build-options:
       env:
         CARGO_HOME: /run/build/kensa-helper/cargo
+        # prost-build runs the SDK's protoc
+        PROTOC: /usr/bin/protoc
     build-commands:
       - |
         set -e

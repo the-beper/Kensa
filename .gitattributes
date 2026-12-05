@@ -9,3 +9,4 @@
 *.jpg binary
 *.xz binary
 *.gz binary
+*.bin binary

@@ -1,0 +1,1 @@
+configure interval_ms=1000 profile=0 process_columns=[1,2,6] locale="it"
