@@ -1,0 +1,12 @@
+sample seq=2 monotonic_ns=2000000000 skipped=0
+system cpu_total_permille=480 cpu_kernel_permille=40 cpu_core_permille=[100,250,400,550] cpu_core_kernel_permille=[10,15,20,25] load1_centi=175 load5_centi=120 load15_centi=90 tasks_running=2 tasks_total=410
+memory total_kib=16000000 free_kib=4000000 available_kib=9000000 buffers_kib=1000 cached_kib=5000000 shmem_kib=60000 swap_total_kib=8000000 swap_free_kib=7900000
+gone slots=[2,4]
+new slot=2 pid=900 start_time=5900 ppid=1 uid=1000 kernel_thread=0 app_slot=1 comm="python3" cmdline="python3\x00script.py\x00" exe="/usr/bin/python3" cgroup="/user.slice/user-1000.slice/session-1.scope"
+new slot=5 pid=901 start_time=5901 ppid=1 uid=1000 kernel_thread=0 app_slot=1 comm="tail" cmdline="tail\x00-f\x00log\x00" exe="/usr/bin/tail" cgroup="/user.slice/user-1000.slice/session-1.scope"
+columns rows=5
+row slot=0 cpu_permille=12 rss_kib=2041 swap_kib=100 io_read_bps=3072 io_write_bps=0 threads=2 state="S" nice=-5 gpu_engine_ns=0
+row slot=1 cpu_permille=0 rss_kib=2002 swap_kib=200 io_read_bps=0 io_write_bps=0 threads=3 state="S" nice=-20 gpu_engine_ns=0
+row slot=3 cpu_permille=0 rss_kib=2301 swap_kib=100 io_read_bps=0 io_write_bps=0 threads=2 state="S" nice=0 gpu_engine_ns=0
+row slot=2 cpu_permille=250 rss_kib=2900 swap_kib=0 io_read_bps=256000 io_write_bps=0 threads=1 state="R" nice=0 gpu_engine_ns=0
+row slot=5 cpu_permille=1 rss_kib=2901 swap_kib=100 io_read_bps=1024 io_write_bps=0 threads=2 state="S" nice=0 gpu_engine_ns=0

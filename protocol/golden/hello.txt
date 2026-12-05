@@ -1,0 +1,2 @@
+hello version=1.0 build="0123456789abcdef" max_frame_to_helper=65536 max_frame_from_helper=16777216
+capabilities sandboxed=0 euid=1000 cgroup_v2=1 cgroup_user_subtree="/user.slice/user-1000.slice/user@1000.service" cgroup_controllers=["cpu","memory","pids"] hidepid=0 pidfd=1 userdb=1 system_bus=1 user_bus=1 journalctl=1 udevadm=1 pkexec=0 page_size=4096 user_hz=100 cpus_possible=16 cpus_online=16 boot_time=1700000000 kernel_release="6.12.0-example"
