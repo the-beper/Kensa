@@ -22,8 +22,9 @@ This page covers building, checking and packaging Kensa, and the working rules. 
 | Path | Content |
 | --- | --- |
 | `src/` | The C++ and QML app `kensa` (Qt 6.11, KDE Frameworks 6.32, Kirigami): `main.cpp`, and `qml/`, built into the static library `kensa_ui` with the QML module `org.kde.kensa` |
+| `protocol/` | `kensa.proto`, the contract of both programs, and `golden/`, its test frames |
 | `helper/` | The Rust program `kensa-helper`, the one package of the Cargo workspace at the root (`Cargo.toml`, `Cargo.lock`, and `rust-toolchain.toml`, which names the one Rust toolchain), and the crates it links: `deny.toml` bounds their licenses, sources and advisories |
-| `tests/` | The C++ tests on the UI harness `UiHarness.h`, `shell_smoke.py`, the repository rules in `test_repo_consistency.py`, and `tooling/`, the Python tests of the build and CI scripts |
+| `tests/` | The C++ tests on the UI harness `UiHarness.h`, the protocol tests and the decode benchmark, `shell_smoke.py`, the repository rules in `test_repo_consistency.py`, and `tooling/`, the Python tests of the build and CI scripts |
 | `cmake/` | `KensaTests.cmake`, the function that registers the C++ tests |
 | `build/Containerfile` | The build image: Fedora 45 with Qt 6, KDE Frameworks 6, ECM, gettext, the Rust toolchain of `rust-toolchain.toml` and the lint tools |
 | `build/build-env.sh` | Runs any command in that image: the only supported way to build and check locally |
@@ -69,6 +70,8 @@ build/build-env.sh cargo build
 build/build-env.sh cargo test
 build/build-env.sh cargo run -p kensa-helper -- self-test
 ```
+
+`helper/build.rs` generates the protocol messages with `protoc` from `PROTOC` or the `PATH` (the image has 3.19, the Flatpak SDK 35.1, and the Flatpak manifest sets `PROTOC`). After a change of `protocol/kensa.proto`, `build/build-env.sh env KENSA_UPDATE_GOLDEN=1 cargo test --lib golden` rewrites the frames built from code; the recorded ones change only with a new recording ([architecture](docs/architecture.md#protocol-rules)). `KENSA_BENCH_FULL=1` and `KENSA_BENCH_ENFORCE=1` make `test_protocol_bench` run its QBENCHMARK functions and fail above 2 ms, in a Release tree.
 
 The image carries the toolchain that `rust-toolchain.toml` names: the Rust release of the official archives that the Flatpak manifest also names, with Clippy, rustfmt and the musl targets of both architectures, so development, CI and the Flatpak use one compiler. A development build is for the host's gnu target. The Flatpak builds the static `<arch>-unknown-linux-musl` binary with the `helper` profile of the root `Cargo.toml` (fat LTO, `opt-level = "s"`, `panic = "abort"`, stripped). Cargo and CMake do not call each other.
 
