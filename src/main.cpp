@@ -17,6 +17,8 @@
 #include <KLocalizedQmlContext>
 #include <KLocalizedString>
 
+#include "core/HostLauncher.h"
+
 namespace {
 // build/dev-run.sh --shots: one PNG of the window per step of KENSA_DEV_STEPS in the folder KENSA_DEV_SHOTS, then the app quits. The only step is start, the page that opens
 bool scheduleDevShots(QQuickWindow *window, const QString &directory)
@@ -97,7 +99,10 @@ int main(int argc, char *argv[])
         window->requestActivate();
     });
 
+    // Declared before the engine, which uses it until it is gone
+    HostLauncher launcher(HostLauncher::Config::forThisProcess());
     QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("helper"), QVariant::fromValue(&launcher)}});
     // Backs the KI18n singleton the QML files import from org.kde.ki18n (KI18n.i18n() and its variants)
     KLocalization::setupLocalizedContext(&engine);
     engine.loadFromModule(QStringLiteral("org.kde.kensa"), QStringLiteral("Main"));
@@ -123,6 +128,7 @@ int main(int argc, char *argv[])
         qCritical("The QML root is not a window");
         return 1;
     }
+    launcher.start();
     if (const QString shots = qEnvironmentVariable("KENSA_DEV_SHOTS");
         !shots.isEmpty() && !scheduleDevShots(window, shots))
         return 2;

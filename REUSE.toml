@@ -50,6 +50,7 @@ path = [
     "scripts/po.py",
     "scripts/test_po.py",
     "src/main.cpp",
+    "src/qml/MessageBox.qml",
     "tests/UiHarness.h",
     "tests/shell_smoke.py",
     "tests/test_qml_text_sources.cpp",
@@ -75,6 +76,7 @@ path = [
     "build/license-files.txt",
     "deny.toml",
     "src/.qmllint.ini",
+    "src/core/PortalSpawn.h",
     "tests/tooling/test_crate_licenses.py",
 ]
 precedence = "aggregate"

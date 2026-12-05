@@ -4,7 +4,13 @@
 #[cfg(feature = "spikes")]
 mod bus;
 
-use std::ffi::OsStr;
+mod act;
+mod serve;
+// The only module with unsafe code
+#[allow(unsafe_code)]
+mod sys;
+
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -18,11 +24,16 @@ const VERSION: &str = concat!("kensa-helper ", env!("CARGO_PKG_VERSION"));
 const USAGE: &str = "\
 Usage: kensa-helper --version
        kensa-helper self-test
+       kensa-helper serve [--fd=N] [--build=TEXT] [--host-path=PATH] [--sandboxed]
+       kensa-helper act term|kill PID START_TIME
 
 Host helper of the Kensa task manager, started by the app.
 
   --version   print the version and exit
   self-test   print key=value lines about this system; exit 1 if a probe failed
+  serve       talk to the app on the socket inherited as descriptor N (3 by default)
+  act         send SIGTERM or SIGKILL to the process with this PID and start time (field 22
+              of /proc/PID/stat); run by pkexec, it answers `ok` or `error <Name>` on stdout
 ";
 
 // Only a build with the `spikes` feature has these two
@@ -41,6 +52,8 @@ enum Command {
     SpikeUnits,
     #[cfg(feature = "spikes")]
     SpikeTransientUnit,
+    Serve(serve::Args),
+    Act(act::Args),
     Usage,
 }
 
@@ -52,6 +65,8 @@ fn main() -> ExitCode {
         Command::SpikeUnits => spike(bus::spike_units()),
         #[cfg(feature = "spikes")]
         Command::SpikeTransientUnit => spike(bus::spike_transient_unit()),
+        Command::Serve(args) => serve::run(args),
+        Command::Act(args) => act::run(args),
         Command::Usage => usage(),
     };
     ExitCode::from(code)
@@ -62,17 +77,22 @@ where
     I: IntoIterator,
     I::Item: AsRef<OsStr>,
 {
-    let mut args = args.into_iter();
-    let (Some(first), None) = (args.next(), args.next()) else {
+    let args: Vec<OsString> = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_owned())
+        .collect();
+    let Some((first, rest)) = args.split_first() else {
         return Command::Usage;
     };
-    match first.as_ref().to_str() {
-        Some("--version") => Command::Version,
-        Some("self-test") => Command::SelfTest,
+    match (first.to_str(), rest) {
+        (Some("--version"), []) => Command::Version,
+        (Some("self-test"), []) => Command::SelfTest,
+        (Some("serve"), rest) => serve::parse(rest).map_or(Command::Usage, Command::Serve),
+        (Some("act"), rest) => act::parse(rest).map_or(Command::Usage, Command::Act),
         #[cfg(feature = "spikes")]
-        Some("spike-units") => Command::SpikeUnits,
+        (Some("spike-units"), []) => Command::SpikeUnits,
         #[cfg(feature = "spikes")]
-        Some("spike-transient-unit") => Command::SpikeTransientUnit,
+        (Some("spike-transient-unit"), []) => Command::SpikeTransientUnit,
         _ => Command::Usage,
     }
 }
@@ -203,16 +223,31 @@ mod tests {
     }
 
     #[test]
+    fn serve_and_act_take_their_own_arguments() {
+        assert!(matches!(parse_args(["serve"]), Command::Serve(_)));
+        assert!(matches!(
+            parse_args(["serve", "--fd=3", "--sandboxed"]),
+            Command::Serve(_)
+        ));
+        assert!(matches!(
+            parse_args(["act", "term", "5", "6"]),
+            Command::Act(_)
+        ));
+    }
+
+    #[test]
     fn anything_else_is_usage() {
-        let cases: [&[&str]; 8] = [
+        let cases: [&[&str]; 10] = [
             &[],
             &[""],
-            &["serve"],
             &["--help"],
             &["--Version"],
             &["self-test "],
             &["--version", "self-test"],
             &["self-test", "--verbose"],
+            &["serve", "--root=/"],
+            &["act"],
+            &["act", "term", "5"],
         ];
         for args in cases {
             assert_eq!(parse_args(args), Command::Usage, "{args:?}");

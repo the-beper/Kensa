@@ -16,14 +16,26 @@ include(KDECMakeSettings)
 include(KDECompilerSettings NO_POLICY_SCOPE)
 
 # The minimums are what the KDE runtime 6.11 ships; they rise when a feature needs a newer release
-find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Widgets Quick Qml QuickControls2 DBus)
+find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Widgets Quick Qml QuickControls2 DBus Network)
 find_package(KF6 6.32 REQUIRED COMPONENTS CoreAddons I18n DBusAddons IconThemes Kirigami)
 qt_standard_project_setup(REQUIRES 6.11)
 # The QML files are flattened with resource aliases, so there is no extra directory whose qmldir the new behaviour of this policy would generate; set after the setup call, which turns on the policies of the Qt it requires
 qt_policy(SET QTP0004 OLD)
 
+# The start and supervision of the helper, which knows nothing of QML
+set(KENSA_HELPER_PATH "/app/libexec/kensa-helper" CACHE STRING "Where the Flatpak installs kensa-helper, as seen in the sandbox")
+qt_add_library(kensa_core STATIC
+    src/core/FlatpakInfo.cpp
+    src/core/HelperLink.cpp
+    src/core/HostCall.cpp
+    src/core/HostLauncher.cpp
+)
+target_include_directories(kensa_core PUBLIC src)
+target_link_libraries(kensa_core PUBLIC Qt6::Core Qt6::DBus Qt6::Network)
+target_compile_definitions(kensa_core PRIVATE KENSA_VERSION="${PROJECT_VERSION}" KENSA_HELPER_PATH="${KENSA_HELPER_PATH}")
+
 # The QML module lives in a static library of its own so that the UI tests can import it like the application does
-foreach(page Main)
+foreach(page Main MessageBox)
     set_source_files_properties(src/qml/${page}.qml PROPERTIES QT_RESOURCE_ALIAS ${page}.qml)
 endforeach()
 qt_add_library(kensa_ui STATIC)
@@ -32,17 +44,23 @@ qt_add_qml_module(kensa_ui
     VERSION 1.0
     # The import path of the build tree is its root: Qt wants the module's own folder to end in its URI
     OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/org/kde/kensa
+    SOURCES
+        src/ui/HostLauncherQml.h
     QML_FILES
         src/qml/Main.qml
+        src/qml/MessageBox.qml
 )
+# qmltyperegistrar includes the headers of the module's types by their file name
+target_include_directories(kensa_ui PRIVATE src/ui)
 target_link_libraries(kensa_ui PUBLIC
+    kensa_core
     Qt6::Gui Qt6::Quick Qt6::Qml Qt6::QuickControls2
     KF6::I18n KF6::I18nQml
 )
 
 add_executable(kensa src/main.cpp)
 target_link_libraries(kensa PRIVATE
-    kensa_ui kensa_uiplugin
+    kensa_core kensa_ui kensa_uiplugin
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Quick Qt6::Qml Qt6::QuickControls2 Qt6::DBus
     KF6::CoreAddons KF6::I18n KF6::I18nQml KF6::DBusAddons KF6::IconThemes
 )
@@ -87,9 +105,21 @@ if(BUILD_TESTING)
     # Included by path because CMAKE_MODULE_PATH holds only ECM's directories
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/KensaTests.cmake)
 
+    # The fakes of the host start: the session helper's D-Bus interface, and a helper whose behaviour a test chooses
+    add_executable(fake_helper tests/fakes/fake_helper.cpp)
+    target_compile_definitions(fake_helper PRIVATE KENSA_VERSION="${PROJECT_VERSION}")
+    add_library(kensa_fakes STATIC tests/fakes/FakeFlatpakDevelopment.cpp)
+    target_include_directories(kensa_fakes PUBLIC tests)
+    target_link_libraries(kensa_fakes PUBLIC Qt6::Core Qt6::DBus)
+    target_compile_definitions(kensa_fakes INTERFACE KENSA_FAKE_HELPER="$<TARGET_FILE:fake_helper>")
+    kensa_add_test(host_launcher DBUS LIBS kensa_core kensa_fakes Qt6::Test)
+    add_dependencies(test_host_launcher fake_helper)
+
     # The UI tests, one executable per area on the shared harness tests/UiHarness.h
     set(ui_test_libs kensa_ui kensa_uiplugin Qt6::Test Qt6::Gui Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Qml KF6::I18n KF6::I18nQml KF6::IconThemes)
     kensa_add_test(ui_shell OFFSCREEN I18N LIBS ${ui_test_libs})
+    kensa_add_test(ui_helper OFFSCREEN I18N DBUS LIBS ${ui_test_libs} kensa_fakes)
+    add_dependencies(test_ui_helper fake_helper)
 
     kensa_add_test(qml_text_sources SOURCE_DIR LIBS Qt6::Test)
 

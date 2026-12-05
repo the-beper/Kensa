@@ -17,11 +17,11 @@ No release is published yet (0.0.1 is a development build), so fixes land on `ma
 
 ## Scope and threat model
 
-Kensa is a task manager: it is meant to show the processes, services and users of the computer and to act on them, so its security rests on the boundary between the interface, which runs in the Flatpak sandbox, and the host. Today only the interface exists. The bundle does not reach the host, and `kensa-helper`, the program that will, only runs a self-test that reports what it sees of the system it runs on. A build with the `spikes` Cargo feature, which no release and not the Flatpak enables, also has two temporary commands that talk to systemd over D-Bus (one starts a harmless transient unit); they take no argument, and the bundle does not contain them.
+Kensa is a task manager: it is meant to show the processes, services and users of the computer and to act on them, so its security rests on the boundary between the interface, which runs in the Flatpak sandbox, and the host. `kensa-helper`, the program that works on the host, is started by the interface and answers on a socket pair. A build with the `spikes` Cargo feature, which no release and not the Flatpak enables, also has two temporary commands that talk to systemd over D-Bus (one starts a harmless transient unit); they take no argument, and the bundle does not contain them.
 
 ### Sandbox grants
 
-The manifest grants only the baseline of a desktop app:
+The manifest grants the baseline of a desktop app and one way out of the sandbox:
 
 | Grant | Why |
 | --- | --- |
@@ -29,14 +29,27 @@ The manifest grants only the baseline of a desktop app:
 | `--socket=fallback-x11` | The window on a session without Wayland. On X11 every client can read the input and the windows of the others; that is a property of X11, not of Kensa |
 | `--share=ipc` | The host's System V IPC namespace, which the shared memory of X11 needs |
 | `--device=dri` | The GPU, for Qt Quick's hardware rendering |
+| `--talk-name=org.freedesktop.Flatpak` | Starts `kensa-helper` on the host through the Flatpak session helper ([Host access](#host-access)) |
 
-The manifest grants no network access and no file-system or bus access. The KDE runtime adds its own to every KDE app: read-only access to `~/.config/kdeglobals`, for the colour scheme and fonts, and talk access to three session-bus names, `org.kde.KGlobalSettings`, `org.kde.kconfig.notify` and `com.canonical.AppMenu.Registrar`. The single-instance name `io.github.the_beper.kensa` is under the app's own id and needs no grant. The smoke test, `build/flatpak/test-flatpak.sh`, compares the grants of the installed app, the runtime's included, with the allowlist in `build/release/verify_flatpak_permissions.py`, and a new grant changes the manifest, the allowlist and this page in the same change.
+The manifest grants no network access, no file-system access and no other bus access. The KDE runtime adds its own to every KDE app: read-only access to `~/.config/kdeglobals`, for the colour scheme and fonts, and talk access to three session-bus names, `org.kde.KGlobalSettings`, `org.kde.kconfig.notify` and `com.canonical.AppMenu.Registrar`. The single-instance name `io.github.the_beper.kensa` is under the app's own id and needs no grant. The smoke test, `build/flatpak/test-flatpak.sh`, compares the grants of the installed app, the runtime's included, with the allowlist in `build/release/verify_flatpak_permissions.py`, and a new grant changes the manifest, the allowlist and this page in the same change.
 
-### Host access (planned)
+### Host access
 
-The process list, host data and every action will come through one more grant, `--talk-name=org.freedesktop.Flatpak`, which lets Kensa start `kensa-helper` on the host with your rights. That grant is a way out of the sandbox by design. When it arrives, this page gains the helper's threat model; the design and the rules the helper follows are in the [architecture overview](docs/architecture.md#helper-security-rules). Removing the grant, with Flatseal or `flatpak override`, will leave Kensa in a degraded mode that stays inside the sandbox and shows system-wide counters only.
+`--talk-name=org.freedesktop.Flatpak` lets Kensa call `HostCommand` of `org.freedesktop.Flatpak.Development`, which runs any program on the host with your rights. The grant is a way out of the sandbox by design, and it is the only one: Flathub's linter reports it as `finish-args-flatpak-spawn-access`, which `build/flatpak/lint-flatpak.sh` accepts for that reason. Kensa uses it for one program, `kensa-helper`.
 
-Kensa will not request system-bus names, the session-bus name `org.freedesktop.systemd1`, network access, `--device=all`, `host-root`, access to `/sys`, `/run/udev` or the journal files, or file-system grants for desktop and autostart files: the helper covers what they would give, behind a closed set of requests.
+| Property | What holds |
+| --- | --- |
+| What runs | The helper file that the app opened inside the sandbox, passed as descriptor 4 and executed through `/proc/self/fd/4`, or the helper at the app's own path. No other program is started and no argument comes from user input |
+| How it talks | One socket pair, inherited as descriptor 3: no path, no listener, nothing else on the machine can connect. The helper closes descriptor 4 and names itself when it starts |
+| Requests | A closed set; anything else is refused. The set is a placeholder until the protocol client exists, and it has no request that runs a program, opens a path or reads an environment variable |
+| Lifetime | `WATCH_BUS` ends the helper when the app leaves the bus, and the helper ends when the socket does. A helper that stops answering is killed through `HostCommandSignal`, which only the caller that started it may send |
+| Actions on processes | `kensa-helper act <verb> <pid> <start time>` ends one process, named by its PID and start time, through a pidfd. It refuses PID 1, PID 2, kernel threads, its own process and its caller, and processes whose cgroup has a scope named like Kensa's own (a guard against mistakes: any user can name a scope so), and it ignores its environment. The interface does not call it yet; as root, through `pkexec`, it will be the only privileged code |
+| Version check | The interface compares the helper's version with its own: a helper on the host of another version is killed and the sandboxed one runs. The helper also reports whether the path the app gave it is the file it runs from (same device and inode), which is informational at the start. This is not a defence for `pkexec`: on a user installation the same user can swap the file after the check, so a later `pkexec` call must not rely on it |
+| Development override | `KENSA_HELPER` names the helper of a development build, and is honoured only where there is no Flatpak sandbox (no `/.flatpak-info`); in the sandbox it would name a file to run on the host, so it is ignored there |
+
+Removing the grant, with Flatseal or `flatpak override --user --no-talk-name=org.freedesktop.Flatpak io.github.the_beper.kensa`, leaves Kensa in a degraded mode: the same helper runs inside the sandbox and shows system-wide counters only, and a message says how to restore access. The design and the rules the helper follows are in the [architecture overview](docs/architecture.md#helper-security-rules).
+
+Kensa does not request system-bus names, the session-bus name `org.freedesktop.systemd1`, network access, `--device=all`, `host-root`, access to `/sys`, `/run/udev` or the journal files, or file-system grants for desktop and autostart files: the helper covers what they would give, behind a closed set of requests.
 
 ### Text from other processes
 

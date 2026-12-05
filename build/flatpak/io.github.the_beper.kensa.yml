@@ -17,6 +17,8 @@ finish-args:
   - --share=ipc
   # GPU rendering of the Qt Quick scene and its graphs
   - --device=dri
+  # Starts kensa-helper on the host through the session helper's HostCommand: the one way out of the sandbox, by design; without it Kensa runs the helper in the sandbox and shows system-wide counters only
+  - --talk-name=org.freedesktop.Flatpak
   # Single instance (KDBusService) owns io.github.the_beper.kensa: Flatpak lets an app own its id without a grant, and Flathub's linter refuses one
 
 cleanup:

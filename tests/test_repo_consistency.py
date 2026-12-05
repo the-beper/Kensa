@@ -176,6 +176,21 @@ class RepoConsistency(unittest.TestCase):
         self.assertIn(f"helper=$install_root/files{HELPER.removeprefix('/app')}\n", smoke)
         self.assertIn(f"--command={HELPER}", smoke)
 
+    def test_unsafe_code_lives_only_in_the_sys_module(self) -> None:
+        """The crate denies unsafe code, and the one `allow` is on `mod sys;`, the only file that may contain an unsafe block."""
+        self.assertEqual(tomllib.loads(content("helper/Cargo.toml"))["lints"]["rust"]["unsafe_code"], "deny")
+        allows = [path.relative_to(ROOT).as_posix() for path in sorted((ROOT / "helper").rglob("*.rs")) if "allow(unsafe_code)" in path.read_text(encoding="utf-8")]
+        self.assertEqual(allows, ["helper/src/main.rs"])
+        self.assertEqual(len(re.findall(r"allow\(unsafe_code\)", content("helper/src/main.rs"))), 1)
+        self.assertRegex(content("helper/src/main.rs"), r"#\[allow\(unsafe_code\)\]\nmod sys;\n")
+        for path in sorted((ROOT / "helper").rglob("*.rs")):
+            relative = path.relative_to(ROOT).as_posix()
+            if relative == "helper/src/sys.rs":
+                continue
+            code = "\n".join(line.split("//", 1)[0] for line in path.read_text(encoding="utf-8").splitlines())
+            with self.subTest(file=relative):
+                self.assertIsNone(re.search(r"\bunsafe\b", code), f"{relative} has unsafe code outside the sys module")
+
     def test_every_icon_size_is_installed(self) -> None:
         icons = sorted(path.relative_to(ROOT / "data/icons/hicolor").as_posix() for path in (ROOT / "data/icons/hicolor").rglob("*") if path.is_file())
         sizes = {icon.split("/")[0] for icon in icons}

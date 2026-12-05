@@ -35,6 +35,7 @@ filesystems=xdg-config/kdeglobals:ro;
 com.canonical.AppMenu.Registrar=talk
 org.kde.KGlobalSettings=talk
 org.kde.kconfig.notify=talk
+org.freedesktop.Flatpak=talk
 """
 # The last grant of the manifest: new lines go after it
 ANCHOR = "  - --device=dri"
@@ -89,15 +90,14 @@ class FlatpakSandboxPermissionsTest(unittest.TestCase):
 
     def test_the_baseline_is_the_whole_approved_list(self) -> None:
         manifest = self.manifest.read_text(encoding="utf-8")
-        for grant in ("--socket=wayland", "--socket=fallback-x11", "--share=ipc", "--device=dri"):
+        for grant in ("--socket=wayland", "--socket=fallback-x11", "--share=ipc", "--device=dri", "--talk-name=org.freedesktop.Flatpak"):
             with self.subTest(grant=grant):
                 self.assertIn(f"  - {grant}\n", manifest)
 
     def test_broad_or_unreviewed_grants_in_manifest_are_rejected(self) -> None:
         original = self.manifest.read_text(encoding="utf-8")
-        # The host helper's grant too: it joins the list with its own review
         for arg in ("--filesystem=home", "--filesystem=host", "--socket=x11", "--socket=session-bus", "--socket=system-bus",
-                    "--socket=pulseaudio", "--device=all", "--share=network", "--talk-name=org.freedesktop.Flatpak",
+                    "--socket=pulseaudio", "--device=all", "--share=network",
                     "--talk-name=org.kde.*", "--talk-name=org.freedesktop.portal.Desktop", "--system-talk-name=org.freedesktop.systemd1",
                     "--own-name=org.kde.kensa"):
             with self.subTest(arg=arg):
@@ -110,7 +110,7 @@ class FlatpakSandboxPermissionsTest(unittest.TestCase):
                 self.reject("unsupported finish-args entry")
 
     def test_missing_grant_is_rejected(self) -> None:
-        for grant in ("  - --socket=wayland\n", "  - --share=ipc\n"):
+        for grant in ("  - --socket=wayland\n", "  - --share=ipc\n", "  - --talk-name=org.freedesktop.Flatpak\n"):
             with self.subTest(grant=grant):
                 original = self.manifest.read_text(encoding="utf-8")
                 self.replace(grant, "")
@@ -234,7 +234,9 @@ class FlatpakSandboxPermissionsTest(unittest.TestCase):
         for old, new, error in (
             ("org.kde.kconfig.notify=talk", "org.kde.kconfig.notify=own", "[Session Bus Policy]"),
             ("org.kde.kconfig.notify=talk", "", "[Session Bus Policy]"),
-            ("org.kde.kconfig.notify=talk", "org.kde.kconfig.notify=talk\norg.freedesktop.Flatpak=talk", "[Session Bus Policy]"),
+            ("org.kde.kconfig.notify=talk", "org.kde.kconfig.notify=talk\norg.freedesktop.systemd1=talk", "[Session Bus Policy]"),
+            ("org.freedesktop.Flatpak=talk", "", "[Session Bus Policy]"),
+            ("org.freedesktop.Flatpak=talk", "org.freedesktop.Flatpak=own", "[Session Bus Policy]"),
             ("org.kde.kconfig.notify=talk", "org.kde.kconfig.notify=talk\norg.kde.KWin=talk", "[Session Bus Policy]"),
             ("[Session Bus Policy]\n", "[System Bus Policy]\norg.freedesktop.systemd1=talk\n\n[Session Bus Policy]\n", "[System Bus Policy]"),
             ("[Session Bus Policy]\n", "[System Bus Policy]\norg.freedesktop.*=talk\n\n[Session Bus Policy]\n", "[System Bus Policy]"),

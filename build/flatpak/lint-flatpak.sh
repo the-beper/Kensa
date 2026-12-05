@@ -23,10 +23,10 @@ esac
 repo=$(readlink -m "${KENSA_FLATPAK_REPO:-$root/dist/flatpak-repo}")
 [ -f "$repo/config" ] || { echo "lint-flatpak.sh: no OSTree repository at $repo: run build/flatpak/build-flatpak.sh first" >&2; exit 1; }
 
-# The accepted findings, with their reasons in CONTRIBUTING.md (Flatpak): the metainfo has no screenshots before the pages they would show exist and Flathub's own build mirrors the screenshots
+# The accepted findings, with their reasons in CONTRIBUTING.md (Flatpak): the metainfo has no screenshots before the pages they would show exist, Flathub's own build mirrors the screenshots, and the app starts its helper on the host on purpose
 exceptions=$(mktemp)
 trap 'rm -f "$exceptions"' EXIT
-printf '{"%s": ["metainfo-missing-screenshots", "appstream-screenshots-not-mirrored-in-ostree"]}\n' "$id" > "$exceptions"
+printf '{"%s": ["metainfo-missing-screenshots", "appstream-screenshots-not-mirrored-in-ostree", "finish-args-flatpak-spawn-access"]}\n' "$id" > "$exceptions"
 
 # Offline, as the metainfo check needs no network
 podman run --rm --network=none --security-opt label=disable -e AS_VALIDATE_NONET=1 \

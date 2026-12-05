@@ -39,6 +39,7 @@ ALLOWED_ARGS = frozenset({
     "--socket=fallback-x11",
     "--share=ipc",
     "--device=dri",
+    "--talk-name=org.freedesktop.Flatpak",
 })
 
 ARCH = re.compile(r"[a-z0-9_]+\Z")
