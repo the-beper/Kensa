@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Kensa contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod bus;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
@@ -15,17 +17,23 @@ const VERSION: &str = concat!("kensa-helper ", env!("CARGO_PKG_VERSION"));
 const USAGE: &str = "\
 Usage: kensa-helper --version
        kensa-helper self-test
+       kensa-helper spike-units
+       kensa-helper spike-transient-unit
 
 Host helper of the Kensa task manager, started by the app.
 
-  --version   print the version and exit
-  self-test   print key=value lines about this system; exit 1 if a probe failed
+  --version             print the version and exit
+  self-test             print key=value lines about this system; exit 1 if a probe failed
+  spike-units           list the units of the system manager and count its unit changes for 5 s (read only)
+  spike-transient-unit  start a harmless transient unit on the user manager (writes)
 ";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Version,
     SelfTest,
+    SpikeUnits,
+    SpikeTransientUnit,
     Usage,
 }
 
@@ -33,6 +41,8 @@ fn main() -> ExitCode {
     let code = match parse_args(std::env::args_os().skip(1)) {
         Command::Version => version(),
         Command::SelfTest => self_test(),
+        Command::SpikeUnits => spike(bus::spike_units()),
+        Command::SpikeTransientUnit => spike(bus::spike_transient_unit()),
         Command::Usage => usage(),
     };
     ExitCode::from(code)
@@ -50,6 +60,8 @@ where
     match first.as_ref().to_str() {
         Some("--version") => Command::Version,
         Some("self-test") => Command::SelfTest,
+        Some("spike-units") => Command::SpikeUnits,
+        Some("spike-transient-unit") => Command::SpikeTransientUnit,
         _ => Command::Usage,
     }
 }
@@ -64,6 +76,16 @@ fn version() -> u8 {
 fn usage() -> u8 {
     let _ = io::stderr().write_all(USAGE.as_bytes());
     EXIT_USAGE
+}
+
+fn spike(result: io::Result<String>) -> u8 {
+    match result.and_then(|text| bus::print(&text)) {
+        Ok(()) => EXIT_OK,
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "kensa-helper: {error}");
+            EXIT_FAILURE
+        }
+    }
 }
 
 fn self_test() -> u8 {
@@ -154,6 +176,15 @@ mod tests {
     fn parses_the_two_commands() {
         assert_eq!(parse_args(["--version"]), Command::Version);
         assert_eq!(parse_args(["self-test"]), Command::SelfTest);
+    }
+
+    #[test]
+    fn parses_the_two_spikes() {
+        assert_eq!(parse_args(["spike-units"]), Command::SpikeUnits);
+        assert_eq!(
+            parse_args(["spike-transient-unit"]),
+            Command::SpikeTransientUnit
+        );
     }
 
     #[test]

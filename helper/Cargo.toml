@@ -10,6 +10,15 @@ description = "Host helper of the Kensa task manager"
 repository = "https://github.com/the-beper/Kensa"
 publish = false
 
+# zbus is the D-Bus client for systemd (system bus and user manager) on its own single-threaded runtime, so no tokio or async-io joins the tree; zruntime is that runtime, named here only for the deadline of a wait (zbus already depends on it, so Cargo.lock gains no crate from it)
+[dependencies]
+zbus = { version = "6.6", default-features = false, features = ["proxy", "default-rt"] }
+zruntime = { version = "0.2", default-features = false, features = ["runtime"] }
+
+# The service half of zbus serves the fake systemd of the tests
+[dev-dependencies]
+zbus = { version = "6.6", default-features = false, features = ["proxy", "service", "default-rt"] }
+
 [lints.rust]
 unsafe_code = "forbid"
 
