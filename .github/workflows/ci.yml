@@ -41,7 +41,7 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
         run: build/ci/changes.sh
 
-  # Publishes the build images. While build/flatpak/runtime-pins.conf has no flatpak_image_sha256, check and gates run in the kensa-build:fedora45 tag this job pushes and wait for it; once the digests are pinned, no job waits for it and it publishes the images for the next pin bump. The only job with `packages: write`, and only a push to main starts it: the event and the ref decide, not the `images` output, which a pull request's own changes.sh could set, and a skipped job that the output asked for fails `required`
+  # Publishes the build images for the next pin bump: check, gates and flatpak run in the pinned digests and never wait for it, so a changed Containerfile is first built here, on main. The only job with `packages: write`, and only a push to main starts it: the event and the ref decide, not the `images` output, which a pull request's own changes.sh could set, and a skipped job that the output asked for fails `required`
   images:
     needs: changes
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(fromJSON('["true", "maybe"]'), needs.changes.outputs.images)
@@ -52,9 +52,9 @@ jobs:
     uses: ./.github/workflows/images.yml # zizmor: ignore[self-repository]
 
   check:
-    needs: [changes, images]
-    # Also after a skipped `images` (a pull request, a push that changes no image input); a failed `changes` or `images` keeps it from starting, and `required` fails on that
-    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && contains(fromJSON('["success", "skipped"]'), needs.images.result) }}
+    needs: changes
+    # It runs in the pinned image, so it never waits for `images`; a failed `changes` keeps it from starting, and `required` fails on that
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -69,8 +69,8 @@ jobs:
       CCACHE_COMPRESS: "1"
       CCACHE_NOHASHDIR: "1"
     container:
-      # The tag until the first Images run on main; then the digest of its Digest line, a literal here and in `gates` (the container key reads no file and no env), bumped in a reviewed commit together with flatpak_image_sha256
-      image: ghcr.io/the-beper/kensa-build:fedora45
+      # The digest of the Images run's Digest line, a literal here and in `gates` (the container key reads no file and no env), bumped in a reviewed commit together with flatpak_image_sha256
+      image: ghcr.io/the-beper/kensa-build@sha256:409fc505c780f3205f6afa3a25aebeca9c5fa83378bd7ac3d945f2f8eea49ce8
       # Without credentials the pull is anonymous, and ghcr answers 403 for a private image
       credentials:
         username: ${{ github.actor }}
@@ -103,9 +103,9 @@ jobs:
 
   # What needs no build (formats, cppcheck, metainfo, translations, the Python tests, REUSE, shellcheck, actionlint, zizmor, the pins) runs beside the build instead of before it, and also for a change of prose alone, whose links and anchors the Python tests check
   gates:
-    needs: [changes, images]
+    needs: changes
     # As in `check`, on the `gates` flag
-    if: ${{ !cancelled() && needs.changes.outputs.gates == 'true' && contains(fromJSON('["success", "skipped"]'), needs.images.result) }}
+    if: needs.changes.outputs.gates == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -113,7 +113,7 @@ jobs:
       packages: read
     container:
       # The image of `check`
-      image: ghcr.io/the-beper/kensa-build:fedora45
+      image: ghcr.io/the-beper/kensa-build@sha256:409fc505c780f3205f6afa3a25aebeca9c5fa83378bd7ac3d945f2f8eea49ce8
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
@@ -129,7 +129,7 @@ jobs:
       - name: Gates
         run: build/check.sh gates
 
-  # Each arch builds and smoke-tests natively on its own runner, with no emulation. While runtime-pins.conf has no flatpak_image_sha256, build-flatpak.sh builds the kensa-flatpak image from build/flatpak/Containerfile on the runner; once it has one, a step before the build pulls that digest with build/release/pull-pinned-image.sh
+  # Each arch builds and smoke-tests natively on its own runner, with no emulation, in the kensa-flatpak image that a step before the build pulls by the flatpak_image_sha256 of runtime-pins.conf (build/release/pull-pinned-image.sh)
   flatpak:
     needs: changes
     # A failed `changes` keeps it from starting, and `required` fails on that
@@ -147,6 +147,7 @@ jobs:
             runner: ubuntu-24.04-arm
     permissions:
       contents: read
+      packages: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -168,6 +169,13 @@ jobs:
             ${{ runner.temp }}/flatpak-state/ccache
           key: flatpak-state-v1-${{ matrix.arch }}-${{ steps.month.outputs.value }}-${{ github.sha }}
           restore-keys: flatpak-state-v1-${{ matrix.arch }}-${{ steps.month.outputs.value }}-
+
+      # The kensa-flatpak image by the digest of runtime-pins.conf, tagged as the local image build-flatpak.sh uses
+      - name: Pull the pinned Flatpak image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+        run: build/release/pull-pinned-image.sh
 
       - name: Build Flatpak
         id: build
