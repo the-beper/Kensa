@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kensa\n"
 "Report-Msgid-Bugs-To: https://github.com/the-beper/Kensa/issues\n"
-"POT-Creation-Date: 2026-12-05 20:48+0000\n"
+"POT-Creation-Date: 2026-12-05 21:43+0000\n"
 "PO-Revision-Date: 2026-12-05 16:34+0000\n"
 "Last-Translator: Kensa contributors\n"
 "Language-Team: Italian\n"
@@ -50,21 +50,29 @@ msgctxt "@info %1 is a command to run in a terminal"
 msgid ""
 "Run %1 and start Kensa again to see processes, apps, and services. Until "
 "then, Kensa shows system-wide counters only"
-msgstr "Esegui %1 e riavvia Kensa per vedere processi, app e servizi. Fino ad allora Kensa mostra solo i contatori di sistema"
+msgstr ""
+"Esegui %1 e riavvia Kensa per vedere processi, app e servizi. Fino ad allora "
+"Kensa mostra solo i contatori di sistema"
 
 #: src/qml/Main.qml
 msgctxt "@info"
 msgid ""
 "Select Retry to see processes, apps, and services: Kensa could not start the "
 "program that reads them. Until then, it shows system-wide counters only"
-msgstr "Seleziona Riprova per vedere processi, app e servizi: Kensa non è riuscito ad avviare il programma che li legge. Fino ad allora mostra solo i contatori di sistema"
+msgstr ""
+"Seleziona Riprova per vedere processi, app e servizi: Kensa non è riuscito "
+"ad avviare il programma che li legge. Fino ad allora mostra solo i contatori "
+"di sistema"
 
 #: src/qml/Main.qml
 msgctxt "@info"
 msgid ""
 "Select Retry to see processes, apps, and services: the program that reads "
 "them keeps stopping. Until then, Kensa shows system-wide counters only"
-msgstr "Seleziona Riprova per vedere processi, app e servizi: il programma che li legge continua a interrompersi. Fino ad allora Kensa mostra solo i contatori di sistema"
+msgstr ""
+"Seleziona Riprova per vedere processi, app e servizi: il programma che li "
+"legge continua a interrompersi. Fino ad allora Kensa mostra solo i contatori "
+"di sistema"
 
 #: src/qml/Main.qml
 msgctxt "@info"
@@ -72,14 +80,20 @@ msgid ""
 "Select Retry to see processes, apps, and services: the program that reads "
 "them did not answer when it started. Until then, Kensa shows system-wide "
 "counters only"
-msgstr "Seleziona Riprova per vedere processi, app e servizi: il programma che li legge non ha risposto all'avvio. Fino ad allora Kensa mostra solo i contatori di sistema"
+msgstr ""
+"Seleziona Riprova per vedere processi, app e servizi: il programma che li "
+"legge non ha risposto all'avvio. Fino ad allora Kensa mostra solo i "
+"contatori di sistema"
 
 #: src/qml/Main.qml
 msgctxt "@info"
 msgid ""
 "Select Retry to see processes, apps, and services: the program that reads "
 "them stopped responding. Until then, Kensa shows system-wide counters only"
-msgstr "Seleziona Riprova per vedere processi, app e servizi: il programma che li legge ha smesso di rispondere. Fino ad allora Kensa mostra solo i contatori di sistema"
+msgstr ""
+"Seleziona Riprova per vedere processi, app e servizi: il programma che li "
+"legge ha smesso di rispondere. Fino ad allora Kensa mostra solo i contatori "
+"di sistema"
 
 #: src/qml/Main.qml
 msgctxt "@info"
@@ -87,14 +101,19 @@ msgid ""
 "Start Kensa again to see processes, apps, and services: the program that "
 "reads them is from another version of Kensa, probably after an update. Until "
 "then, it shows system-wide counters only"
-msgstr "Riavvia Kensa per vedere processi, app e servizi: il programma che li legge è di un'altra versione di Kensa, probabilmente dopo un aggiornamento. Fino ad allora mostra solo i contatori di sistema"
+msgstr ""
+"Riavvia Kensa per vedere processi, app e servizi: il programma che li legge "
+"è di un'altra versione di Kensa, probabilmente dopo un aggiornamento. Fino "
+"ad allora mostra solo i contatori di sistema"
 
 #: src/qml/Main.qml
 msgctxt "@info %1 is the address of the issue tracker"
 msgid ""
 "Kensa could not start the program that reads system data. Reinstall Kensa, "
 "and if the problem remains, report it at %1"
-msgstr "Kensa non è riuscito ad avviare il programma che legge i dati di sistema. Reinstalla Kensa e, se il problema persiste, segnalalo su %1"
+msgstr ""
+"Kensa non è riuscito ad avviare il programma che legge i dati di sistema. "
+"Reinstalla Kensa e, se il problema persiste, segnalalo su %1"
 
 #: src/qml/Main.qml
 msgctxt "@title:window"
@@ -115,3 +134,107 @@ msgstr "Kensa"
 msgctxt "@info"
 msgid "Task manager and system monitor, in early development"
 msgstr "Gestione attività e monitor di sistema, in fase iniziale di sviluppo"
+
+#: src/qml/GraphsPage.qml
+msgctxt "@title"
+msgid "Cores"
+msgstr "Core"
+
+#: src/qml/GraphsPage.qml
+msgctxt "@label:listbox"
+msgid "Edges"
+msgstr "Bordi"
+
+#: src/qml/GraphsPage.qml
+msgctxt "@item:inlistbox soft edges drawn with the vertices"
+msgid "Soft edges"
+msgstr "Bordi sfumati"
+
+#: src/qml/GraphsPage.qml
+msgctxt "@item:inlistbox multisampling of the graph's layer"
+msgid "Multisampling"
+msgstr "Multisampling"
+
+#: src/qml/GraphsPage.qml
+msgctxt "@item:inlistbox no antialiasing"
+msgid "None"
+msgstr "Nessuno"
+
+#: src/qml/GraphsPage.qml
+msgctxt "@info:status %1 is a number of vertices, %2 a time in microseconds"
+msgid "%1 vertices, last rebuild %2 µs"
+msgstr "%1 vertici, ultima ricostruzione %2 µs"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title:column"
+msgid "Name"
+msgstr "Nome"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title:column"
+msgid "PID"
+msgstr "PID"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title:column"
+msgid "CPU"
+msgstr "CPU"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title:column"
+msgid "Memory"
+msgstr "Memoria"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title:column"
+msgid "Disk"
+msgstr "Disco"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title:group"
+msgid "Apps"
+msgstr "Applicazioni"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title:group"
+msgid "Background processes"
+msgstr "Processi in background"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title:group"
+msgid "System processes"
+msgstr "Processi di sistema"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@item:intable percent of the processor"
+msgid "%1 %"
+msgstr "%1 %"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@item:intable mebibytes"
+msgid "%1 MiB"
+msgstr "%1 MiB"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@item:intable mebibytes per second"
+msgid "%1 MiB/s"
+msgstr "%1 MiB/s"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title"
+msgid "Processes"
+msgstr "Processi"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@info:status"
+msgid "%1 process"
+msgid_plural "%1 processes"
+msgstr[0] "%1 processo"
+msgstr[1] "%1 processi"
+
+#: src/qml/ProcessesPage.qml
+msgctxt ""
+"@info:status %1 is a number of processes such as '1 process', %2 a time in "
+"microseconds"
+msgid "%1, last update took %2 µs"
+msgstr "%1, ultimo aggiornamento in %2 µs"

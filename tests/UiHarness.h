@@ -139,14 +139,19 @@ struct Ui {
         }
     }
 
-    // Loads Main.qml as src/main.cpp does, with the launcher it is given or one that never starts; true when its window came up
-    bool load(HostLauncher *launcher = nullptr)
+    bool load(HostLauncher *launcher = nullptr) { return load(QVariantMap(), launcher); }
+
+    // Loads Main.qml as src/main.cpp does, with the launcher it is given or one that never starts, and the other initial properties of Main that the command line sets (the development page); true when its window came up
+    bool load(const QVariantMap &extra, HostLauncher *launcher = nullptr)
     {
         if (!launcher) {
             idleLauncher = std::make_unique<HostLauncher>(HostLauncher::Config{});
             launcher = idleLauncher.get();
         }
-        engine.setInitialProperties({{QStringLiteral("helper"), QVariant::fromValue(launcher)}});
+        // One call: a second one would replace the first map
+        QVariantMap properties = extra;
+        properties.insert(QStringLiteral("helper"), QVariant::fromValue(launcher));
+        engine.setInitialProperties(properties);
         KLocalization::setupLocalizedContext(&engine);
         engine.loadFromModule(QStringLiteral("org.kde.kensa"), QStringLiteral("Main"));
         if (engine.rootObjects().isEmpty())

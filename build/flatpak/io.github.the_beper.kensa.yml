@@ -105,6 +105,7 @@ modules:
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
       - -DBUILD_TESTING=OFF
+      - -DKENSA_PROTOTYPES=OFF
     sources:
       - type: dir
         path: ../..

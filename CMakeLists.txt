@@ -58,6 +58,29 @@ target_link_libraries(kensa_ui PUBLIC
     KF6::I18n KF6::I18nQml
 )
 
+# The prototypes of the process tree and of the graph of many series, with their pages and the fake feed that the hidden --prototype option opens: for development and the tests, off in the Flatpak
+option(KENSA_PROTOTYPES "Build the prototype pages, their models and the fake feed" ON)
+if(KENSA_PROTOTYPES)
+    target_sources(kensa_ui PRIVATE
+        src/core/AppTreeModel.cpp
+        src/core/FakeProcessSource.cpp
+        src/core/HistoryStore.cpp
+        src/core/ProcessStore.cpp
+        src/core/SortProxy.cpp
+        src/ui/HistoryGeometry.cpp
+        src/ui/HistoryGraph.cpp
+        src/ui/PrototypeFeed.cpp
+        src/ui/PrototypeQml.h
+    )
+    foreach(page ProcessesPage GraphsPage)
+        set_source_files_properties(src/qml/${page}.qml PROPERTIES QT_RESOURCE_ALIAS ${page}.qml)
+    endforeach()
+    qt_target_qml_sources(kensa_ui QML_FILES
+        src/qml/ProcessesPage.qml
+        src/qml/GraphsPage.qml
+    )
+endif()
+
 add_executable(kensa src/main.cpp)
 target_link_libraries(kensa PRIVATE
     kensa_core kensa_ui kensa_uiplugin
@@ -65,6 +88,9 @@ target_link_libraries(kensa PRIVATE
     KF6::CoreAddons KF6::I18n KF6::I18nQml KF6::DBusAddons KF6::IconThemes
 )
 target_compile_definitions(kensa PRIVATE KENSA_VERSION="${PROJECT_VERSION}" TRANSLATION_DOMAIN="kensa")
+if(KENSA_PROTOTYPES)
+    target_compile_definitions(kensa PRIVATE KENSA_PROTOTYPES)
+endif()
 
 # po/ is flat (<language>.po), while ki18n_install expects <language>/<domain>.po and would install the catalogs under the wrong names: compile each one to <locale>/<language>/LC_MESSAGES/kensa.mo instead
 find_package(Gettext REQUIRED)
@@ -120,6 +146,12 @@ if(BUILD_TESTING)
     kensa_add_test(ui_shell OFFSCREEN I18N LIBS ${ui_test_libs})
     kensa_add_test(ui_helper OFFSCREEN I18N DBUS LIBS ${ui_test_libs} kensa_fakes)
     add_dependencies(test_ui_helper fake_helper)
+
+    if(KENSA_PROTOTYPES)
+        kensa_add_test(ui_prototypes OFFSCREEN I18N LIBS ${ui_test_libs})
+        kensa_add_test(models LIBS kensa_ui Qt6::Test)
+        kensa_add_test(history_graph OFFSCREEN LIBS kensa_ui kensa_uiplugin Qt6::Test Qt6::Gui Qt6::Quick Qt6::Qml)
+    endif()
 
     kensa_add_test(qml_text_sources SOURCE_DIR LIBS Qt6::Test)
 

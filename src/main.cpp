@@ -83,6 +83,12 @@ int main(int argc, char *argv[])
     // --help shows the translated short description
     QCommandLineParser parser;
     aboutData.setupCommandLine(&parser);
+#ifdef KENSA_PROTOTYPES
+    // Opens a development page (processes or cores) in place of the start page, on a fake feed
+    QCommandLineOption prototype(QStringLiteral("prototype"), QString(), QStringLiteral("page"));
+    prototype.setFlags(QCommandLineOption::HiddenFromHelp);
+    parser.addOption(prototype);
+#endif
     parser.process(app);
     aboutData.processCommandLine(&parser);
 
@@ -102,7 +108,17 @@ int main(int argc, char *argv[])
     // Declared before the engine, which uses it until it is gone
     HostLauncher launcher(HostLauncher::Config::forThisProcess());
     QQmlApplicationEngine engine;
-    engine.setInitialProperties({{QStringLiteral("helper"), QVariant::fromValue(&launcher)}});
+    // One call: a second one would replace the first map
+    QVariantMap initialProperties{{QStringLiteral("helper"), QVariant::fromValue(&launcher)}};
+    // A prototype page runs on its fake feed, so the real helper does not start
+    bool startHelper = true;
+#ifdef KENSA_PROTOTYPES
+    if (parser.isSet(prototype)) {
+        initialProperties.insert(QStringLiteral("prototype"), parser.value(prototype));
+        startHelper = false;
+    }
+#endif
+    engine.setInitialProperties(initialProperties);
     // Backs the KI18n singleton the QML files import from org.kde.ki18n (KI18n.i18n() and its variants)
     KLocalization::setupLocalizedContext(&engine);
     engine.loadFromModule(QStringLiteral("org.kde.kensa"), QStringLiteral("Main"));
@@ -128,7 +144,8 @@ int main(int argc, char *argv[])
         qCritical("The QML root is not a window");
         return 1;
     }
-    launcher.start();
+    if (startHelper)
+        launcher.start();
     if (const QString shots = qEnvironmentVariable("KENSA_DEV_SHOTS");
         !shots.isEmpty() && !scheduleDevShots(window, shots))
         return 2;

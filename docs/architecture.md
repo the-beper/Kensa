@@ -12,6 +12,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 - [Helper security rules](#helper-security-rules)
 - [Protocol rules](#protocol-rules)
 - [Code map](#code-map)
+- [Prototypes to finish](#prototypes-to-finish)
 - [Deliberate exceptions to the KDE HIG](#deliberate-exceptions-to-the-kde-hig)
 - [Known limitations](#known-limitations)
 
@@ -142,7 +143,8 @@ What exists today:
 | --- | --- |
 | `src/main.cpp` | The entry point: `QApplication` with the `org.kde.desktop` style unless another is set, `KAboutData`, the translation domain `kensa`, the single instance (`KDBusService::Unique`), then `Main` from the QML module `org.kde.kensa`; it also takes the PNG renders of `build/dev-run.sh --shots=` |
 | `src/core/` | The static library `kensa_core`: `HostLauncher` (starts the helper through `HostCommand` or in the sandbox, restarts it, kills it when it stops answering), `HostCall` and `PortalSpawn.h` (the D-Bus calls and their marshalling), `HelperLink` (the socket and the line protocol of the start), `FlatpakInfo` |
-| `src/ui/` | `HostLauncherQml.h`, which gives QML the launcher's type |
+| `src/ui/` | `HostLauncherQml.h`, which gives QML the launcher's type, and the scene-graph item `HistoryGraph` (a snapshot in `updatePolish()`, vertices written in `preprocess()` on the render thread, into geometry allocated once) with `HistoryGeometry`, its vertex code |
+| Prototypes (`KENSA_PROTOTYPES`) | `src/core/`: `ProcessStore`, `AppTreeModel` (Apps, Background and System groups for a `TreeView`), `SortProxy` (sorts once per sample, holds the order while the pointer is over the list) and `HistoryStore` (one ring of floats per series), fed by `FakeProcessSource`; `src/ui/`: `PrototypeFeed`, `PrototypeQml.h` (the types for QML); `src/qml/ProcessesPage.qml` and `GraphsPage.qml`, opened by the hidden option `--prototype processes` or `--prototype cores`, without starting the helper. The option is off in the Flatpak (`-DKENSA_PROTOTYPES=OFF`) and on in the development and test trees |
 | `src/qml/` | `Main.qml`, the window with the helper's state and message box on its placeholder page, and `MessageBox.qml`, built into the static library `kensa_ui` |
 | `helper/` | The Rust package `kensa-helper`, the one member of the Cargo workspace at the root: `--version`, `self-test`, which prints `key=value` lines (architecture, kernel release, whether it runs in a Flatpak sandbox, the PIDs it sees, cgroup v2) and `bus.rs`, the zbus client of the two spike commands, tested against a fake systemd in `helper/tests/`; its library has the generated messages (`build.rs`), the frames (`frame.rs`) and the builder of columnar samples (`sample.rs`); `serve` (`src/serve.rs`), `act` (`src/act.rs`) and the `sys` module, the only one with `unsafe` code |
 | `protocol/` | `kensa.proto` and the golden frames |
@@ -158,10 +160,24 @@ Planned:
 | --- | --- |
 | `protocol/check_fields.py` | The field-number check against the last release tag |
 | `helper/src/` | The collectors (processes, system, disks, network, GPU, sensors, apps, users), the actions, the D-Bus client, the `sys` module, and the modes `serve`, `act` and `capture` |
-| `src/core/` | The protocol client (`HelperClient`), which replaces `HelperLink`, and the process and history stores |
+| `src/core/` | The protocol client (`HelperClient`), which replaces `HelperLink`; the prototype process and history stores move here from the prototypes above |
 | `src/models/` | The tree and table models of processes, services, users and startup apps, and the sort proxy |
 | `src/integration/` | The Plasma integrations (KWin windows, the global shortcut, the tray), notifications, the update monitor |
 | `tests/fixtures/` | Recorded `/proc` and `/sys` trees of real machines, and hostile input |
+
+## Prototypes to finish
+
+`ProcessStore` (of the prototypes) and the protocol's `SampleStore` both keep one row per slot and diff each sample against the last. `SampleStore` is the one that decodes the protocol; the next milestone keeps one of them, the models taking their updates from it, and deletes the other with `FakeProcessSource`.
+
+The development pages are a look at the models and at `HistoryGraph`, not the Processes and Performance pages. The real pages need what the prototypes leave out:
+
+| Requirement | Detail |
+| --- | --- |
+| Keyboard and selection | A current row and keyboard selection in the tree, selection kept by process (PID and start time) through updates |
+| Accessibility | An accessible name and current value for every cell of the graph, and names for the tree's rows and columns |
+| Header | A header view with the direction of the sort, and sorting by keyboard |
+| Look | Row backgrounds and hover, spacing from the theme's units, right-to-left layouts, and the title case the HIG asks for in group names |
+| Rendering | The graph on the GPU: the edge style is chosen from renders on real hardware, and the time of a frame there is measured |
 
 ## Deliberate exceptions to the KDE HIG
 

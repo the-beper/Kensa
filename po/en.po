@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kensa\n"
 "Report-Msgid-Bugs-To: https://github.com/the-beper/Kensa/issues\n"
-"POT-Creation-Date: 2026-12-05 20:48+0000\n"
+"POT-Creation-Date: 2026-12-05 21:43+0000\n"
 "PO-Revision-Date: 2026-12-05 16:34+0000\n"
 "Last-Translator: Kensa contributors\n"
 "Language-Team: English\n"
@@ -50,21 +50,27 @@ msgctxt "@info %1 is a command to run in a terminal"
 msgid ""
 "Run %1 and start Kensa again to see processes, apps, and services. Until "
 "then, Kensa shows system-wide counters only"
-msgstr "Run %1 and start Kensa again to see processes, apps, and services. Until then, Kensa shows system-wide counters only"
+msgstr ""
+"Run %1 and start Kensa again to see processes, apps, and services. Until "
+"then, Kensa shows system-wide counters only"
 
 #: src/qml/Main.qml
 msgctxt "@info"
 msgid ""
 "Select Retry to see processes, apps, and services: Kensa could not start the "
 "program that reads them. Until then, it shows system-wide counters only"
-msgstr "Select Retry to see processes, apps, and services: Kensa could not start the program that reads them. Until then, it shows system-wide counters only"
+msgstr ""
+"Select Retry to see processes, apps, and services: Kensa could not start the "
+"program that reads them. Until then, it shows system-wide counters only"
 
 #: src/qml/Main.qml
 msgctxt "@info"
 msgid ""
 "Select Retry to see processes, apps, and services: the program that reads "
 "them keeps stopping. Until then, Kensa shows system-wide counters only"
-msgstr "Select Retry to see processes, apps, and services: the program that reads them keeps stopping. Until then, Kensa shows system-wide counters only"
+msgstr ""
+"Select Retry to see processes, apps, and services: the program that reads "
+"them keeps stopping. Until then, Kensa shows system-wide counters only"
 
 #: src/qml/Main.qml
 msgctxt "@info"
@@ -72,14 +78,19 @@ msgid ""
 "Select Retry to see processes, apps, and services: the program that reads "
 "them did not answer when it started. Until then, Kensa shows system-wide "
 "counters only"
-msgstr "Select Retry to see processes, apps, and services: the program that reads them did not answer when it started. Until then, Kensa shows system-wide counters only"
+msgstr ""
+"Select Retry to see processes, apps, and services: the program that reads "
+"them did not answer when it started. Until then, Kensa shows system-wide "
+"counters only"
 
 #: src/qml/Main.qml
 msgctxt "@info"
 msgid ""
 "Select Retry to see processes, apps, and services: the program that reads "
 "them stopped responding. Until then, Kensa shows system-wide counters only"
-msgstr "Select Retry to see processes, apps, and services: the program that reads them stopped responding. Until then, Kensa shows system-wide counters only"
+msgstr ""
+"Select Retry to see processes, apps, and services: the program that reads "
+"them stopped responding. Until then, Kensa shows system-wide counters only"
 
 #: src/qml/Main.qml
 msgctxt "@info"
@@ -87,14 +98,19 @@ msgid ""
 "Start Kensa again to see processes, apps, and services: the program that "
 "reads them is from another version of Kensa, probably after an update. Until "
 "then, it shows system-wide counters only"
-msgstr "Start Kensa again to see processes, apps, and services: the program that reads them is from another version of Kensa, probably after an update. Until then, it shows system-wide counters only"
+msgstr ""
+"Start Kensa again to see processes, apps, and services: the program that "
+"reads them is from another version of Kensa, probably after an update. Until "
+"then, it shows system-wide counters only"
 
 #: src/qml/Main.qml
 msgctxt "@info %1 is the address of the issue tracker"
 msgid ""
 "Kensa could not start the program that reads system data. Reinstall Kensa, "
 "and if the problem remains, report it at %1"
-msgstr "Kensa could not start the program that reads system data. Reinstall Kensa, and if the problem remains, report it at %1"
+msgstr ""
+"Kensa could not start the program that reads system data. Reinstall Kensa, "
+"and if the problem remains, report it at %1"
 
 #: src/qml/Main.qml
 msgctxt "@title:window"
@@ -115,3 +131,107 @@ msgstr "Kensa"
 msgctxt "@info"
 msgid "Task manager and system monitor, in early development"
 msgstr "Task manager and system monitor, in early development"
+
+#: src/qml/GraphsPage.qml
+msgctxt "@title"
+msgid "Cores"
+msgstr "Cores"
+
+#: src/qml/GraphsPage.qml
+msgctxt "@label:listbox"
+msgid "Edges"
+msgstr "Edges"
+
+#: src/qml/GraphsPage.qml
+msgctxt "@item:inlistbox soft edges drawn with the vertices"
+msgid "Soft edges"
+msgstr "Soft edges"
+
+#: src/qml/GraphsPage.qml
+msgctxt "@item:inlistbox multisampling of the graph's layer"
+msgid "Multisampling"
+msgstr "Multisampling"
+
+#: src/qml/GraphsPage.qml
+msgctxt "@item:inlistbox no antialiasing"
+msgid "None"
+msgstr "None"
+
+#: src/qml/GraphsPage.qml
+msgctxt "@info:status %1 is a number of vertices, %2 a time in microseconds"
+msgid "%1 vertices, last rebuild %2 µs"
+msgstr "%1 vertices, last rebuild %2 µs"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title:column"
+msgid "Name"
+msgstr "Name"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title:column"
+msgid "PID"
+msgstr "PID"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title:column"
+msgid "CPU"
+msgstr "CPU"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title:column"
+msgid "Memory"
+msgstr "Memory"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title:column"
+msgid "Disk"
+msgstr "Disk"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title:group"
+msgid "Apps"
+msgstr "Apps"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title:group"
+msgid "Background processes"
+msgstr "Background processes"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title:group"
+msgid "System processes"
+msgstr "System processes"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@item:intable percent of the processor"
+msgid "%1 %"
+msgstr "%1 %"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@item:intable mebibytes"
+msgid "%1 MiB"
+msgstr "%1 MiB"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@item:intable mebibytes per second"
+msgid "%1 MiB/s"
+msgstr "%1 MiB/s"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@title"
+msgid "Processes"
+msgstr "Processes"
+
+#: src/qml/ProcessesPage.qml
+msgctxt "@info:status"
+msgid "%1 process"
+msgid_plural "%1 processes"
+msgstr[0] "%1 process"
+msgstr[1] "%1 processes"
+
+#: src/qml/ProcessesPage.qml
+msgctxt ""
+"@info:status %1 is a number of processes such as '1 process', %2 a time in "
+"microseconds"
+msgid "%1, last update took %2 µs"
+msgstr "%1, last update took %2 µs"
