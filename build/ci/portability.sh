@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 
-# The distributions the helper must run on besides the one that built it. Their tags float on purpose: a new release of one of them is what this checks. Fully qualified, since podman has no default registry order on every runner
-images="registry.fedoraproject.org/fedora:45 docker.io/library/debian:stable-slim docker.io/library/ubuntu:22.04 docker.io/library/alpine:latest"
+# The distributions the helper must run on besides the one that built it, by the digest of their multi-arch index (fedora:45, debian:stable-slim, ubuntu:22.04 and alpine:latest when it was written), so that a run never changes under an unchanged commit; the Docker Official Images come from Google's mirror of Docker Hub, which does not throttle runners. Bumping one is a reviewed commit: read the new digest from the registry's index
+images="registry.fedoraproject.org/fedora@sha256:bf8b6c0544f23a3d17843aad2a5d9d9b5f5be9ace103ff3988adcb90e76d9e9a mirror.gcr.io/library/debian@sha256:a64d9dbf633e2a2503afac76be521dc25d9b5765150b30d31a3914d4ae969cab mirror.gcr.io/library/ubuntu@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb mirror.gcr.io/library/alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
 
 usage() {
     cat <<'EOF'
@@ -12,7 +12,7 @@ usage: build/ci/portability.sh elf <helper>
        build/ci/portability.sh run <helper>
 
 elf  fails unless the helper asks for no program interpreter and needs no shared library, and, when it is built for aarch64, its LOAD segments are aligned to 64 KiB (needs readelf)
-run  runs `--version` and `self-test` of the helper on this host and in fedora:45, debian:stable-slim, ubuntu:22.04 and alpine:latest containers (needs rootless podman and the network), fails unless every one of them answers for this arch, and prints the cost of a scan on this host (in a CI run, also in the step summary)
+run  runs `--version` and `self-test` of the helper on this host and, with no network, in fedora:45, debian:stable-slim, ubuntu:22.04 and alpine:latest containers (pinned by digest in this script) (needs rootless podman and the network), fails unless every one of them answers for this arch, and prints the cost of a scan on this host (in a CI run, also in the step summary)
 
 <helper> is the kensa-helper that the Flatpak build installs, which build/flatpak/extract-helper.sh copies out of the repository of a build.
 EOF
@@ -50,15 +50,16 @@ scan_summary() { # scan_summary REPORT
     processes=$(printf '%s\n' "$1" | sed -n 's/^scan_processes=//p')
     median=$(printf '%s\n' "$1" | sed -n 's/^scan_median_ms=//p')
     p95=$(printf '%s\n' "$1" | sed -n 's/^scan_p95_ms=//p')
-    [ -n "$processes" ] && [ -n "$median" ] && [ -n "$p95" ] || fail "the self-test reports no scan timing: $1"
-    printf 'Scan of %s processes on this %s runner: median %s ms, 95th percentile %s ms, over 20 scans\n' "$processes" "$(uname -m)" "$median" "$p95"
+    runs=$(printf '%s\n' "$1" | sed -n 's/^scan_runs=//p')
+    [ -n "$processes" ] && [ -n "$median" ] && [ -n "$p95" ] && [ -n "$runs" ] || fail "the self-test reports no scan timing: $1"
+    printf 'Scan of %s processes on this %s runner: median %s ms, 95th percentile %s ms, over %s scans\n' "$processes" "$(uname -m)" "$median" "$p95" "$runs"
 }
 
 in_container() { # in_container IMAGE ARGS...
     image=$1
     shift
-    # label=disable: on an SELinux host the bind-mounted file would be unreadable in the container
-    podman run --rm --pull=never --security-opt label=disable -v "$dir/kensa-helper:/kensa-helper:ro" "$image" /kensa-helper "$@"
+    # label=disable: on an SELinux host the bind-mounted file would be unreadable in the container. The helper needs no network
+    podman run --rm --pull=never --network=none --security-opt label=disable -v "$dir/kensa-helper:/kensa-helper:ro" "$image" /kensa-helper "$@"
 }
 
 run() {
@@ -94,7 +95,8 @@ run() {
 case "${1:-}" in
     -h | --help) usage; exit 0 ;;
     elf | run)
-        [ "$#" -eq 2 ] && [ -f "$2" ] || { usage >&2; exit 2; }
+        [ "$#" -eq 2 ] || { usage >&2; exit 2; }
+        [ -f "$2" ] || fail "no such file: $2"
         "$1" "$2"
         ;;
     *) usage >&2; exit 2 ;;

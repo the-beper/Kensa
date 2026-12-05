@@ -7,15 +7,17 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+// The caps of the protocol, so that the scanner never reads more than a sample can carry
+use kensa_helper::sample::{MAX_CMDLINE, MAX_PATH};
+
 // PF_KTHREAD of include/linux/sched.h: the flags of stat are the only way to tell a kernel thread without reading another file
 const PF_KTHREAD: u64 = 0x0020_0000;
-const CMDLINE_MAX: usize = 32 * 1024;
 const FILE_MAX: usize = 64 * 1024;
 const FIRST_READ: usize = 4096;
 
 /// What a scan reads of a process: stat always, status and (for the scanner's own user) io for every process but kernel threads, cmdline and cgroup the first time a (PID, start time, comm) is seen, nothing else
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Process {
+pub struct RawProcess {
     pub pid: u32,
     pub start_time: u64,
     pub ppid: u32,
@@ -64,7 +66,7 @@ pub struct Text {
 
 #[derive(Debug, Default)]
 pub struct Scan {
-    pub processes: Vec<Process>,
+    pub processes: Vec<RawProcess>,
     // File reads attempted, failed ones included
     pub reads: usize,
     // Directories whose stat or status was gone or unparsable when read
@@ -132,10 +134,10 @@ impl Scanner {
         Ok(scan)
     }
 
-    fn read_process(&mut self, dir: &OsStr, pid: u32) -> Option<Process> {
+    fn read_process(&mut self, dir: &OsStr, pid: u32) -> Option<RawProcess> {
         let stat = parse_stat(self.reader.file(dir, "stat", FILE_MAX)?)?;
         let kernel_thread = stat.flags & PF_KTHREAD != 0;
-        let mut process = Process {
+        let mut process = RawProcess {
             pid,
             start_time: stat.start_time,
             ppid: stat.ppid,
@@ -148,7 +150,7 @@ impl Scanner {
             threads: stat.threads,
             vsize: stat.vsize,
             rss_pages: stat.rss_pages,
-            ..Process::default()
+            ..RawProcess::default()
         };
         if kernel_thread {
             return Some(process);
@@ -180,14 +182,18 @@ impl Scanner {
     fn read_text(&mut self, dir: &OsStr) -> Text {
         let cmdline = self
             .reader
-            .file(dir, "cmdline", CMDLINE_MAX)
-            .map(trim_nuls)
+            .file(dir, "cmdline", MAX_CMDLINE)
+            .map(trim_nul)
             .map(<[u8]>::to_vec)
             .unwrap_or_default();
         let cgroup = self
             .reader
             .file(dir, "cgroup", FILE_MAX)
-            .map(parse_cgroup)
+            .map(|text| {
+                let mut path = parse_cgroup(text);
+                path.truncate(MAX_PATH);
+                path
+            })
             .unwrap_or_default();
         Text { cmdline, cgroup }
     }
@@ -230,7 +236,7 @@ fn read_into(path: &Path, buf: &mut Vec<u8>, max: usize) -> io::Result<usize> {
             return Ok(len);
         }
         if len == buf.len() {
-            buf.resize((len * 2).clamp(FIRST_READ, max), 0);
+            buf.resize((len * 2).max(FIRST_READ).min(max), 0);
         }
         // The buffer may be longer than `max` from an earlier, larger file
         let end = buf.len().min(max);
@@ -306,7 +312,8 @@ fn parse_stat(text: &[u8]) -> Option<Stat> {
 
 fn parse_status(text: &[u8]) -> Option<Status> {
     let mut status = Status::default();
-    let mut uid = None;
+    // The first Uid line counts: a field that comes later must not replace it
+    let mut uid: Option<Option<u32>> = None;
     for line in text.split(|&byte| byte == b'\n') {
         let Some((key, value)) = split_line(line) else {
             continue;
@@ -314,7 +321,9 @@ fn parse_status(text: &[u8]) -> Option<Status> {
         let number = parse_u64(value);
         let count = number.unwrap_or(0);
         match key {
-            b"Uid" => uid = number.and_then(|value| u32::try_from(value).ok()),
+            b"Uid" if uid.is_none() => {
+                uid = Some(number.and_then(|value| u32::try_from(value).ok()))
+            }
             b"VmRSS" => status.rss_kb = count,
             b"RssAnon" => status.rss_anon_kb = count,
             b"RssFile" => status.rss_file_kb = count,
@@ -325,7 +334,7 @@ fn parse_status(text: &[u8]) -> Option<Status> {
             _ => {}
         }
     }
-    status.uid = uid?;
+    status.uid = uid.flatten()?;
     Some(status)
 }
 
@@ -355,12 +364,9 @@ fn parse_cgroup(text: &[u8]) -> Vec<u8> {
         .unwrap_or_default()
 }
 
-fn trim_nuls(text: &[u8]) -> &[u8] {
-    let end = text
-        .iter()
-        .rposition(|&byte| byte != 0)
-        .map_or(0, |last| last + 1);
-    text.get(..end).unwrap_or_default()
+// Every argument ends with a NUL, so only the last one goes: an empty last argument stays visible as a trailing NUL
+fn trim_nul(text: &[u8]) -> &[u8] {
+    text.strip_suffix(&[0]).unwrap_or(text)
 }
 
 fn split_line(line: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -449,7 +455,7 @@ mod tests {
         pids
     }
 
-    fn process(scan: &Scan, pid: u32) -> &Process {
+    fn process(scan: &Scan, pid: u32) -> &RawProcess {
         let Some(process) = scan.processes.iter().find(|process| process.pid == pid) else {
             panic!("no process {pid} in {:?}", pids(scan));
         };
@@ -463,7 +469,7 @@ mod tests {
         })
     }
 
-    fn cmdline_of(process: &Process) -> Option<&[u8]> {
+    fn cmdline_of(process: &RawProcess) -> Option<&[u8]> {
         process.text.as_ref().map(|text| text.cmdline.as_slice())
     }
 
@@ -479,7 +485,7 @@ mod tests {
 
         assert_eq!(
             process(&scan, 1000),
-            &Process {
+            &RawProcess {
                 pid: 1000,
                 start_time: 4500,
                 ppid: 1,
@@ -510,7 +516,7 @@ mod tests {
                     b"/usr/bin/bash\0--login",
                     b"/user.slice/user-1000.slice/session-3.scope"
                 ),
-                ..Process::default()
+                ..RawProcess::default()
             }
         );
 
@@ -561,7 +567,7 @@ mod tests {
         // A kernel thread is its stat alone, although its other files exist
         assert_eq!(
             process(&scan, 2),
-            &Process {
+            &RawProcess {
                 pid: 2,
                 start_time: 12,
                 state: b'S',
@@ -569,7 +575,7 @@ mod tests {
                 comm: b"kthreadd".to_vec(),
                 stime: 7,
                 threads: 1,
-                ..Process::default()
+                ..RawProcess::default()
             }
         );
         assert!(process(&scan, 3).kernel_thread);
@@ -664,10 +670,18 @@ mod tests {
             format!("Uid:\t1000\t1000\t1000\t1000\n{padding}VmRSS:\t   777 kB\n"),
         )?;
         fs::write(tree.0.join("1000/cmdline"), vec![b'a'; 100_000])?;
+        fs::write(
+            tree.0.join("1000/cgroup"),
+            format!("0::/{}\n", "g".repeat(10_000)),
+        )?;
         let scan = Scanner::new(&tree.0, 1000).scan()?;
         let bash = process(&scan, 1000);
         assert_eq!(bash.status.as_ref().map(|status| status.rss_kb), Some(777));
-        assert_eq!(cmdline_of(bash).map(<[u8]>::len), Some(CMDLINE_MAX));
+        assert_eq!(cmdline_of(bash).map(<[u8]>::len), Some(MAX_CMDLINE));
+        assert_eq!(
+            bash.text.as_ref().map(|text| text.cgroup.len()),
+            Some(MAX_PATH)
+        );
         Ok(())
     }
 
@@ -775,9 +789,61 @@ mod tests {
     }
 
     #[test]
-    fn trailing_nuls_are_dropped_and_inner_ones_kept() {
-        assert_eq!(trim_nuls(b"a\0b\0\0"), b"a\0b");
-        assert_eq!(trim_nuls(b"\0\0"), b"");
-        assert_eq!(trim_nuls(b""), b"");
+    fn one_trailing_nul_is_dropped_and_the_others_kept() {
+        assert_eq!(trim_nul(b"a\0b\0"), b"a\0b");
+        assert_eq!(trim_nul(b"a\0\0"), b"a\0");
+        assert_eq!(trim_nul(b"\0"), b"");
+        assert_eq!(trim_nul(b""), b"");
+        assert_eq!(trim_nul(b"a"), b"a");
+    }
+
+    #[test]
+    fn a_hostile_command_name_cannot_move_the_fields_or_split_the_line() {
+        let tail = " S 1 7 7 0 -1 4194304 0 0 0 0 1 2 0 0 20 -3 4 0 55 4096 9 0\n";
+        for comm in ["a\nb", "x) S 1 2 3 (y", "(", ")", "\n9 (z) R 5", "  "] {
+            let text = format!("7 ({comm}){tail}");
+            let stat = parse_stat(text.as_bytes());
+            assert_eq!(
+                stat.as_ref().map(|stat| stat.comm.as_slice()),
+                Some(comm.as_bytes()),
+                "{comm:?}"
+            );
+            assert_eq!(
+                stat.map(|stat| (
+                    stat.ppid,
+                    stat.nice,
+                    stat.threads,
+                    stat.start_time,
+                    stat.rss_pages
+                )),
+                Some((1, -3, 4, 55, 9)),
+                "{comm:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repeated_uid_line_does_not_replace_the_first() {
+        assert_eq!(
+            parse_status(b"Uid:\t1000\t1\t1\t1\nUid:\t0\t0\t0\t0\n").map(|status| status.uid),
+            Some(1000)
+        );
+        // An unreadable first line is not made good by a later one
+        assert_eq!(parse_status(b"Uid:\tx\nUid:\t0\n"), None);
+    }
+
+    #[test]
+    fn a_cap_below_the_first_read_does_not_panic() -> io::Result<()> {
+        let tree = TempTree::copy_of_fixtures("cap")?;
+        let mut buf = Vec::new();
+        for max in [0, 1, 10, FIRST_READ - 1, FIRST_READ] {
+            let len = read_into(&tree.0.join("1000/status"), &mut buf, max)?;
+            assert_eq!(
+                len,
+                max.min(fs::metadata(tree.0.join("1000/status"))?.len() as usize),
+                "{max}"
+            );
+        }
+        Ok(())
     }
 }

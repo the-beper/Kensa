@@ -285,7 +285,7 @@ class ReleaseImagePinTest(unittest.TestCase):
         self.assertLess(script.index("unset flatpak_image_sha256"), script.index('. "$(dirname "$0")/../flatpak/runtime-pins.conf"'))
 
     def test_the_local_tag_is_the_one_the_flatpak_scripts_use(self) -> None:
-        for name in ("build/flatpak/build-flatpak.sh", "build/flatpak/test-flatpak.sh"):
+        for name in ("build/flatpak/build-flatpak.sh", "build/flatpak/test-flatpak.sh", "build/flatpak/extract-helper.sh"):
             with self.subTest(script=name):
                 self.assertIn(f"image={LOCAL}\n", (ROOT / name).read_text(encoding="utf-8"))
         index = split_jobs((WORKFLOWS / "images.yml").read_text(encoding="utf-8"))["index"]
@@ -311,11 +311,14 @@ class WorkflowImagePinTest(unittest.TestCase):
     def test_the_mutable_tags_are_only_pushed_by_the_images_workflow_or_local(self) -> None:
         for path in sorted(WORKFLOWS.glob("*.yml")):
             with self.subTest(workflow=path.name):
-                for reference in re.findall(r"\S+:fedora45\b", without_comments(path.read_text(encoding="utf-8"))):
+                text = without_comments(path.read_text(encoding="utf-8"))
+                for reference in re.findall(r"\S+:fedora45(?![-\w])", text):
                     allowed = reference.startswith("localhost/") or (not PINNED and path.name == "ci.yml" and reference == BUILD_TAG)
-                    # The manual bench workflow names the arm64 tag until the index digest is pinned (the regex stops at the arch suffix)
-                    allowed = allowed or (path.name == "bench.yml" and reference == BUILD_TAG)
                     self.assertTrue(allowed, f"{reference} names the mutable tag")
+                # The per-arch tags are the Images workflow's, and the manual bench workflow names the arm64 one until the index digest is pinned
+                for reference in re.findall(r"\S+:fedora45-(?:amd64|arm64)\b", text):
+                    allowed = path.name == "bench.yml" and reference == BUILD_TAG + "-arm64"
+                    self.assertTrue(allowed or path.name == "images.yml", f"{reference} names a per-arch tag")
 
     def test_ci_build_jobs_share_one_image(self) -> None:
         jobs = split_jobs(CI)

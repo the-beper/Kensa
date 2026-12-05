@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import tempfile
@@ -84,11 +85,120 @@ class ElfChecks(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("libc.so.6", result.stderr)
 
-    def test_a_missing_helper_or_a_wrong_command_is_a_usage_error(self) -> None:
-        for args in (["elf", "/nonexistent/kensa-helper"], ["elf"], ["other", "x"], []):
+    def test_a_wrong_command_is_a_usage_error_and_a_missing_file_is_named(self) -> None:
+        for args in (["elf"], ["other", "x"], []):
             with self.subTest(args=args):
                 result = subprocess.run([str(SCRIPT), *args], capture_output=True, text=True, check=False)
                 self.assertEqual(result.returncode, 2)
+        for mode in ("elf", "run"):
+            with self.subTest(mode=mode):
+                result = subprocess.run([str(SCRIPT), mode, "/nonexistent/kensa-helper"], capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("no such file: /nonexistent/kensa-helper", result.stderr)
+
+
+FAKE_PODMAN = """#!/bin/sh
+echo "$*" >>"$FAKE_DIR/podman.log"
+case "$1" in
+    info) echo true ;;
+    pull) ;;
+    run)
+        [ -z "${FAKE_FAIL_RUN:-}" ] || exit 3
+        # The helper is the file bind-mounted at /kensa-helper: run it on the host, as the container would
+        for arg in "$@"; do
+            case $arg in *:/kensa-helper:ro) helper=${arg%%:*} ;; esac
+        done
+        while [ "$1" != /kensa-helper ]; do shift; done
+        shift
+        exec "$helper" "$@"
+        ;;
+    *) exit 2 ;;
+esac
+"""
+
+REPORT = """arch={arch}
+kernel_release=6.1.0
+flatpak_sandbox=no
+visible_pids=3
+cgroup_v2=yes
+"""
+SCAN = """scan_processes=3
+scan_kernel_threads=1
+scan_reads_per_run=7
+scan_runs=20
+scan_first_ms=0.50
+scan_median_ms=0.25
+scan_p95_ms=0.31
+"""
+
+
+def fake_helper(arch: str, scan: str) -> str:
+    report = REPORT.format(arch=arch) + scan
+    return f"#!/bin/sh\ncase \"$1\" in\n    --version) echo 'kensa-helper 0.0.1' ;;\n    self-test) cat <<'EOF'\n{report}EOF\n        ;;\nesac\n"
+
+
+class RunWithFakePodman(unittest.TestCase):
+    def run_script(self, helper_text: str, fail_run: bool = False) -> tuple[subprocess.CompletedProcess[str], str, str]:
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory)
+            podman = fake / "podman"
+            podman.write_text(FAKE_PODMAN, encoding="utf-8")
+            podman.chmod(0o755)
+            helper = fake / "helper"
+            helper.write_text(helper_text, encoding="utf-8")
+            helper.chmod(0o644)
+            summary = fake / "summary"
+            env = {"PATH": f"{fake}:{os.environ['PATH']}", "FAKE_DIR": str(fake), "TMPDIR": str(fake), "GITHUB_STEP_SUMMARY": str(summary)}
+            if fail_run:
+                env["FAKE_FAIL_RUN"] = "1"
+            result = subprocess.run([str(SCRIPT), "run", str(helper)], env=env, capture_output=True, text=True, check=False)
+            log = (fake / "podman.log").read_text(encoding="utf-8") if (fake / "podman.log").exists() else ""
+            return result, log, summary.read_text(encoding="utf-8") if summary.exists() else ""
+
+    def test_a_helper_that_answers_everywhere_passes_and_is_summarised(self) -> None:
+        machine = os.uname().machine
+        result, log, summary = self.run_script(fake_helper(machine, SCAN))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(summary, f"Scan of 3 processes on this {machine} runner: median 0.25 ms, 95th percentile 0.31 ms, over 20 scans\n")
+        runs = [line for line in log.splitlines() if line.startswith("run ")]
+        # --version and self-test in each of four images, none with a network
+        self.assertEqual(len(runs), 8)
+        for line in runs:
+            self.assertIn("--network=none", line)
+            self.assertIn("--pull=never", line)
+        self.assertEqual(len([line for line in log.splitlines() if line.startswith("pull ")]), 4)
+
+    def test_a_report_without_the_scan_fails(self) -> None:
+        result, _, summary = self.run_script(fake_helper(os.uname().machine, ""))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("reports no scan timing", result.stderr)
+        self.assertEqual(summary, "")
+
+    def test_a_helper_of_another_arch_fails_before_any_container(self) -> None:
+        result, log, summary = self.run_script(fake_helper("riscv64", SCAN))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("does not name the arch", result.stderr)
+        self.assertNotIn("pull ", log)
+        self.assertEqual(summary, "")
+
+    def test_a_helper_that_fails_in_a_container_fails_the_run(self) -> None:
+        result, _, summary = self.run_script(fake_helper(os.uname().machine, SCAN), fail_run=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("failed in", result.stderr)
+        self.assertEqual(summary, "")
+
+
+class PinnedImages(unittest.TestCase):
+    def test_the_four_images_are_pinned_by_index_digest_from_the_right_registries(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        images = re.search(r'(?m)^images="([^"]*)"$', text).group(1).split()
+        self.assertEqual(len(images), 4)
+        for image in images:
+            with self.subTest(image=image):
+                self.assertRegex(image, r"^(registry\.fedoraproject\.org/fedora|mirror\.gcr\.io/library/(debian|ubuntu|alpine))@sha256:(?!0{64}$)[0-9a-f]{64}$")
+        self.assertEqual(sorted(image.split("@")[0].rsplit("/", 1)[1] for image in images), ["alpine", "debian", "fedora", "ubuntu"])
+        self.assertEqual(len({image.split("@")[1] for image in images}), 4)
+        self.assertNotIn("docker.io", text)
 
 
 if __name__ == "__main__":

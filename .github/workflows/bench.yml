@@ -35,21 +35,24 @@ jobs:
       - name: Machine
         run: |
           mkdir bench
-          { uname -a; nproc; lscpu; } | tee bench/machine.txt
+          { uname -a; nproc; grep -E '^(model name|Model|CPU part|Features|BogoMIPS)' /proc/cpuinfo | sort -u; } | tee bench/machine.txt
 
-      # The helper as the Flatpak builds it (static musl, the helper profile), so that the numbers are the shipped binary's
+      # The same profile and target as the Flatpak build, so that the numbers are those of the shipped binary
       - name: Helper self-test
         run: |
           target=$(uname -m)-unknown-linux-musl
           cargo build --locked --profile helper --target "$target" -p kensa-helper
           "target/$target/helper/kensa-helper" self-test | tee bench/helper-self-test.txt
 
-      # No benchmark is registered yet: make this an error once the first one is
+      # KENSA_BENCH_FULL runs the QBENCHMARK functions and KENSA_BENCH_ENFORCE the 2 ms criterion, which a failing run reports as a failed step
       - name: C++ benchmarks
+        env:
+          KENSA_BENCH_FULL: "1"
+          KENSA_BENCH_ENFORCE: "1"
         run: |
-          cmake -S . -B /buildtmp/bench -G Ninja -DBUILD_TESTING=ON
+          cmake -S . -B /buildtmp/bench -G Ninja -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build /buildtmp/bench
-          ctest --test-dir /buildtmp/bench -L bench --no-tests=ignore --output-on-failure --verbose | tee bench/cpp-benchmarks.txt
+          ctest --test-dir /buildtmp/bench -L bench --no-tests=error --output-on-failure --verbose | tee bench/cpp-benchmarks.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
