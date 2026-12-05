@@ -253,6 +253,53 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+      # The helper as the bundle ships it, for the `portability` job
+      - name: Extract the helper
+        run: build/flatpak/extract-helper.sh dist/helper
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kensa-helper-${{ matrix.arch }}
+          path: dist/helper/kensa-helper
+          if-no-files-found: error
+          retention-days: 1
+
+  # The helper of each Flatpak leg, on the native runner of its arch, must need no interpreter and no library, suit 64 KiB pages on aarch64, and run in four other distributions (build/ci/portability.sh)
+  portability:
+    needs: [changes, flatpak]
+    if: needs.changes.outputs.packaging == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kensa-helper-${{ matrix.arch }}
+          path: ${{ runner.temp }}/helper
+
+      - name: ELF headers
+        env:
+          HELPER: ${{ runner.temp }}/helper/kensa-helper
+        run: build/ci/portability.sh elf "$HELPER"
+
+      - name: Self-test in four distributions
+        env:
+          HELPER: ${{ runner.temp }}/helper/kensa-helper
+        run: build/ci/portability.sh run "$HELPER"
+
   # The one job with `actions: write`, so that the build jobs, which run the tests and the Flatpak build, do not hold it. Every cache save adds an entry that nothing replaces: keep the two newest, or the 10 GB of the repository fill up and push out the other caches. A failed `check` or `flatpak` still prunes, and a cancelled run does not. The steps never fail the run, so this job is not in `required`
   prune-caches:
     needs: [check, flatpak]
@@ -288,7 +335,7 @@ jobs:
   # The one check that branch protection requires
   required:
     if: always()
-    needs: [changes, images, gates, check, deny, flatpak]
+    needs: [changes, images, gates, check, deny, flatpak, portability]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
@@ -308,6 +355,7 @@ jobs:
               "check": "code",
               "deny": "code",
               "flatpak": "packaging",
+              "portability": "packaging",
           }
 
           changes = needs.get("changes", {})
