@@ -21,10 +21,10 @@ This page covers building, checking and packaging Kensa, and the working rules. 
 
 | Path | Content |
 | --- | --- |
-| `src/` | The C++ and QML app `kensa` (Qt 6.11, KDE Frameworks 6.32, Kirigami): `main.cpp`, and `qml/`, built into the static library `kensa_ui` with the QML module `org.kde.kensa` |
+| `src/` | The C++ and QML app `kensa` (Qt 6.11, KDE Frameworks 6.32, Kirigami): `main.cpp`, `core/`, the static library `kensa_core` that starts and supervises the helper, and `qml/` with `ui/`, built into the static library `kensa_ui` with the QML module `org.kde.kensa` |
 | `protocol/` | `kensa.proto`, the contract of both programs, and `golden/`, its test frames |
 | `helper/` | The Rust program `kensa-helper`, the one package of the Cargo workspace at the root (`Cargo.toml`, `Cargo.lock`, and `rust-toolchain.toml`, which names the one Rust toolchain), and the crates it links: `deny.toml` bounds their licenses, sources and advisories |
-| `tests/` | The C++ tests on the UI harness `UiHarness.h`, the protocol tests and the decode benchmark, `shell_smoke.py`, the repository rules in `test_repo_consistency.py`, and `tooling/`, the Python tests of the build and CI scripts |
+| `tests/` | The C++ tests on the UI harness `UiHarness.h`, `fakes/` (a fake of the Flatpak session helper and a helper that misbehaves on request), the protocol tests and the decode benchmark, `shell_smoke.py`, the repository rules in `test_repo_consistency.py`, and `tooling/`, the Python tests of the build and CI scripts |
 | `cmake/` | `KensaTests.cmake`, the function that registers the C++ tests |
 | `build/Containerfile` | The build image: Fedora 45 with Qt 6, KDE Frameworks 6, ECM, gettext, the Rust toolchain of `rust-toolchain.toml` and the lint tools |
 | `build/build-env.sh` | Runs any command in that image: the only supported way to build and check locally |
@@ -61,7 +61,7 @@ build/build-env.sh cmake --build /buildtmp/Kensa/dev
 build/build-env.sh ctest --test-dir /buildtmp/Kensa/dev --output-on-failure -j 4
 ```
 
-A C++ test is one `kensa_add_test(<name> ... LIBS <libraries>)` call in `CMakeLists.txt`: it builds `tests/test_<name>.cpp` as `test_<name>` and registers the CTest test `<name>`; the options of the function are in `cmake/KensaTests.cmake`. `tests/shell_smoke.py`, which starts the built `kensa` offscreen and fails on any QML problem, is a CTest test too.
+A C++ test is one `kensa_add_test(<name> ... LIBS <libraries>)` call in `CMakeLists.txt`: it builds `tests/test_<name>.cpp` as `test_<name>` and registers the CTest test `<name>`; the options of the function are in `cmake/KensaTests.cmake`. The tests of the host start (`host_launcher`, `ui_helper`) run under `dbus-run-session` against `tests/fakes/FakeFlatpakDevelopment`, a fake of the session helper that runs `HostCommand` on this machine, and `fake_helper`, a helper whose mode (silent, hanging, crashing and others) a test picks through environment variables. `tests/shell_smoke.py`, which starts the built `kensa` offscreen and fails on any QML problem, is a CTest test too.
 
 The Rust side builds with Cargo in the same container:
 
@@ -133,7 +133,7 @@ cppcheck runs once with `--enable=style`, which also covers the warning, perform
 Code style, beyond what the checks enforce:
 
 - C++ follows `.clang-format` (LLVM with Qt-like knobs): run `build/build-env.sh clang-format -i <files>` before proposing a change, since the gate fails on any drift. QML matches the surrounding code.
-- Rust follows rustfmt's defaults and is Clippy clean with `-D warnings`. Errors are `Result` values with context; `unwrap()` and `expect()` stay out of everything but tests, and `helper/Cargo.toml` denies them, together with indexing that can panic. `unsafe` is forbidden in the helper for now, and a new crate needs a reason in its pull request. The [helper security rules](docs/architecture.md#helper-security-rules) bind every change to `helper/` and to the protocol.
+- Rust follows rustfmt's defaults and is Clippy clean with `-D warnings`. Errors are `Result` values with context; `unwrap()` and `expect()` stay out of everything but tests, and `helper/Cargo.toml` denies them, together with indexing that can panic. `unsafe` is denied in the helper except in its `sys` module, where each block has a `// SAFETY:` comment, and a new crate needs a reason in its pull request. `helper/clippy.toml` lets tests unwrap. The [helper security rules](docs/architecture.md#helper-security-rules) bind every change to `helper/` and to the protocol.
 - Shell scripts are POSIX `sh`, except `build/release/pull-pinned-image.sh` (bash), and clean for the pinned ShellCheck. `.editorconfig` governs the other text files.
 - Python tests use `unittest`, so they run in the image with nothing more installed.
 
@@ -144,6 +144,7 @@ Each area is one file, `tests/test_ui_<area>.cpp`, built as `test_ui_<area>` on 
 | Area | Covers |
 | --- | --- |
 | `shell` | The window and its placeholder page |
+| `helper` | The helper's state line and message box on the start page, against the fake session helper |
 
 A new area is a file with the same head and tail as the others, one `kensa_add_test(ui_<area> ...)` line in `CMakeLists.txt` and a row in this table.
 
@@ -187,11 +188,11 @@ The Flatpak SDK needs no Rust extension: `rust-toolchain.toml` names the release
 
 The fallback if the archives ever become a burden is the same helper for the gnu target with a static glibc, which `build/flatpak/gnu-static-fallback.sh` builds in the KDE SDK (an empty `libm.a`, `-Wl,--fatal-warnings`) and runs in `fedora:45`, `debian:stable-slim`, `ubuntu:22.04` and `alpine:latest`; it is not used by the Flatpak.
 
-The manifest grants only `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc` and `--device=dri`, each with a comment that says why. `build/release/verify_flatpak_permissions.py` holds the allowlist the smoke test compares the installed grants with; a new grant changes the manifest, the allowlist and [SECURITY.md](SECURITY.md#sandbox-grants) in the same change.
+The manifest grants only `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc`, `--device=dri` and `--talk-name=org.freedesktop.Flatpak`, each with a comment that says why. `build/release/verify_flatpak_permissions.py` holds the allowlist the smoke test compares the installed grants with; a new grant changes the manifest, the allowlist and [SECURITY.md](SECURITY.md#sandbox-grants) in the same change.
 
 `test-flatpak.sh` installs the bundle in a throw-away container and checks the version, the exact grants, the icons at every installed size, the start-up offscreen, that a second launch hands over to the first, and the app's data folder. It checks the license files of `build/license-files.txt` and that the helper at `/app/libexec/kensa-helper` is static (no `INTERP` and no `NEEDED` entry) and, on aarch64, aligned to 64 KiB, and runs its `self-test` in the sandbox through `flatpak run --command=`. A real Plasma session is still needed for the look and for anything that involves the desktop.
 
-`lint-flatpak.sh` runs Flathub's `flatpak-builder-lint`, pinned by digest, on the metainfo and on the repository the build exported. Any error fails it, and so does any warning it does not accept. It accepts two findings: `metainfo-missing-screenshots`, because the metainfo gets screenshots only once there are pages worth showing, and `appstream-screenshots-not-mirrored-in-ostree`, because only Flathub's own build mirrors screenshots into the repository. The check that the app id's GitHub URL answers needs the network and the public repository.
+`lint-flatpak.sh` runs Flathub's `flatpak-builder-lint`, pinned by digest, on the metainfo and on the repository the build exported. Any error fails it, and so does any warning it does not accept. It accepts three findings: `metainfo-missing-screenshots`, because the metainfo gets screenshots only once there are pages worth showing, `appstream-screenshots-not-mirrored-in-ostree`, because only Flathub's own build mirrors screenshots into the repository, and `finish-args-flatpak-spawn-access`, because starting `kensa-helper` on the host is the design ([SECURITY.md](SECURITY.md#host-access)). The check that the app id's GitHub URL answers needs the network and the public repository.
 
 CI's `flatpak` job pulls the `kensa-flatpak` image by the `flatpak_image_sha256` of `runtime-pins.conf` (`build/release/pull-pinned-image.sh`), then builds, smoke-tests and lints each architecture natively, x86_64 on `ubuntu-24.04` and aarch64 on `ubuntu-24.04-arm`, without emulation. Locally the scripts build for the host's architecture only. To try a bundle on a desktop, install it as a user installation: `flatpak install --user <bundle>`.
 

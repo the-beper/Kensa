@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kensa\n"
 "Report-Msgid-Bugs-To: https://github.com/the-beper/Kensa/issues\n"
-"POT-Creation-Date: 2026-12-05 17:23+0000\n"
+"POT-Creation-Date: 2026-12-05 20:48+0000\n"
 "PO-Revision-Date: 2026-12-05 16:34+0000\n"
 "Last-Translator: Kensa contributors\n"
 "Language-Team: English\n"
@@ -36,9 +36,75 @@ msgid "Reinstall Kensa, and if the problem remains, report it at %1"
 msgstr "Reinstall Kensa, and if the problem remains, report it at %1"
 
 #: src/qml/Main.qml
+msgctxt "@info:status"
+msgid "Connecting to the system"
+msgstr "Connecting to the system"
+
+#: src/qml/Main.qml
+msgctxt "@info:status"
+msgid "Reconnecting to the system"
+msgstr "Reconnecting to the system"
+
+#: src/qml/Main.qml
+msgctxt "@info %1 is a command to run in a terminal"
+msgid ""
+"Run %1 and start Kensa again to see processes, apps, and services. Until "
+"then, Kensa shows system-wide counters only"
+msgstr "Run %1 and start Kensa again to see processes, apps, and services. Until then, Kensa shows system-wide counters only"
+
+#: src/qml/Main.qml
+msgctxt "@info"
+msgid ""
+"Select Retry to see processes, apps, and services: Kensa could not start the "
+"program that reads them. Until then, it shows system-wide counters only"
+msgstr "Select Retry to see processes, apps, and services: Kensa could not start the program that reads them. Until then, it shows system-wide counters only"
+
+#: src/qml/Main.qml
+msgctxt "@info"
+msgid ""
+"Select Retry to see processes, apps, and services: the program that reads "
+"them keeps stopping. Until then, Kensa shows system-wide counters only"
+msgstr "Select Retry to see processes, apps, and services: the program that reads them keeps stopping. Until then, Kensa shows system-wide counters only"
+
+#: src/qml/Main.qml
+msgctxt "@info"
+msgid ""
+"Select Retry to see processes, apps, and services: the program that reads "
+"them did not answer when it started. Until then, Kensa shows system-wide "
+"counters only"
+msgstr "Select Retry to see processes, apps, and services: the program that reads them did not answer when it started. Until then, Kensa shows system-wide counters only"
+
+#: src/qml/Main.qml
+msgctxt "@info"
+msgid ""
+"Select Retry to see processes, apps, and services: the program that reads "
+"them stopped responding. Until then, Kensa shows system-wide counters only"
+msgstr "Select Retry to see processes, apps, and services: the program that reads them stopped responding. Until then, Kensa shows system-wide counters only"
+
+#: src/qml/Main.qml
+msgctxt "@info"
+msgid ""
+"Start Kensa again to see processes, apps, and services: the program that "
+"reads them is from another version of Kensa, probably after an update. Until "
+"then, it shows system-wide counters only"
+msgstr "Start Kensa again to see processes, apps, and services: the program that reads them is from another version of Kensa, probably after an update. Until then, it shows system-wide counters only"
+
+#: src/qml/Main.qml
+msgctxt "@info %1 is the address of the issue tracker"
+msgid ""
+"Kensa could not start the program that reads system data. Reinstall Kensa, "
+"and if the problem remains, report it at %1"
+msgstr "Kensa could not start the program that reads system data. Reinstall Kensa, and if the problem remains, report it at %1"
+
+#: src/qml/Main.qml
 msgctxt "@title:window"
 msgid "Kensa"
 msgstr "Kensa"
+
+#: src/qml/Main.qml
+msgctxt "@action:button"
+msgid "Retry"
+msgstr "Retry"
 
 #: src/qml/Main.qml
 msgctxt "@title the application name, shown above its description"

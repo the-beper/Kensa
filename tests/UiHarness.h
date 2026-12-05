@@ -22,6 +22,8 @@
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
+#include "core/HostLauncher.h"
+
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -137,9 +139,14 @@ struct Ui {
         }
     }
 
-    // Loads Main.qml as src/main.cpp does; true when its window came up
-    bool load()
+    // Loads Main.qml as src/main.cpp does, with the launcher it is given or one that never starts; true when its window came up
+    bool load(HostLauncher *launcher = nullptr)
     {
+        if (!launcher) {
+            idleLauncher = std::make_unique<HostLauncher>(HostLauncher::Config{});
+            launcher = idleLauncher.get();
+        }
+        engine.setInitialProperties({{QStringLiteral("helper"), QVariant::fromValue(launcher)}});
         KLocalization::setupLocalizedContext(&engine);
         engine.loadFromModule(QStringLiteral("org.kde.kensa"), QStringLiteral("Main"));
         if (engine.rootObjects().isEmpty())
@@ -292,6 +299,8 @@ struct Ui {
             3000);
     }
 
+    // Outlives the engine, which uses it until it is gone
+    std::unique_ptr<HostLauncher> idleLauncher;
     QQmlApplicationEngine engine;
     QQuickWindow *window = nullptr;
 };
