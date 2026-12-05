@@ -83,7 +83,8 @@ mkdir -p dist
 generator=$builder/flatpak-cargo-generator.py
 curl -fsSL --retry 3 -o "$generator" https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/9d86d336a39b9af38b86f114b6ce5820fe260f91/cargo/flatpak-cargo-generator.py
 echo "0a2db6be87d75910facef28ab46d4d6460802e8419ab850d0caa6a364d26b380  $generator" | sha256sum -c - >/dev/null || { echo "build-flatpak.sh: flatpak-cargo-generator.py is not the pinned file" >&2; exit 1; }
-python3 -I "$generator" "$staged/Cargo.lock" -o "$staged/build/flatpak/cargo-sources.json"
+# Not python3 -I: Fedora puts the pip-installed tomlkit under /usr/local, which isolated mode skips
+python3 "$generator" "$staged/Cargo.lock" -o "$staged/build/flatpak/cargo-sources.json"
 # Cargo deprecated the extensionless config file, which the generator still writes
 sed -i 's/"dest-filename": "config"/"dest-filename": "config.toml"/' "$staged/build/flatpak/cargo-sources.json"
 

@@ -41,7 +41,9 @@ modules:
         for component in rustc cargo rust-std-gnu rust-std-musl; do
           sh "rust/$component/install.sh" --prefix="$PWD/toolchain" --disable-ldconfig
         done
-        export PATH="$PWD/toolchain/bin:$PATH"
+        # Our libraries first: a Rust extension in the build environment puts its own librustc_driver on LD_LIBRARY_PATH, which would take rustc to its sysroot
+        export PATH="$PWD/toolchain/bin:$PATH" LD_LIBRARY_PATH="$PWD/toolchain/lib:${LD_LIBRARY_PATH:-}"
+        [ "$(rustc --print sysroot)" = "$PWD/toolchain" ]
         flags=
         if [ "$(uname -m)" = aarch64 ]; then flags="-C link-arg=-Wl,-z,max-page-size=65536"; fi
         env "CARGO_TARGET_$(echo "$target" | tr a-z- A-Z_)_RUSTFLAGS=$flags" cargo build --offline --locked --profile helper --target "$target" -p kensa-helper
