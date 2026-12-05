@@ -363,7 +363,7 @@ class TestHostLauncher : public QObject {
         fixture.fake->delayReplies(delay);
         QVERIFY(fixture.fake->registerService());
         HostLauncher::Config config = fixture.config();
-        config.timing.helloMs = scaledMs(4000);
+        config.timing.helloMs = scaledMs(1500);
         HostLauncher launcher(config);
         StallMeter meter;
         launcher.start();
@@ -371,6 +371,28 @@ class TestHostLauncher : public QObject {
         QVERIFY(waitForState(launcher, State::Host, 15000));
         // A call that blocked on the reply would show as a pause of the whole delay
         QVERIFY2(meter.longestMs() < delay / 3, qPrintable(QString::number(meter.longestMs())));
+        // The helper said hello before the reply came: the reply must not start the hello timer again, which would kill a healthy helper once it ran out
+        QTest::qWait(delay + config.timing.helloMs + scaledMs(300));
+        QCOMPARE(launcher.state(), State::Host);
+        QCOMPARE(launcher.failure(), Failure::None);
+        QCOMPARE(fixture.fake->calls().size(), 1);
+        QCOMPARE(fixture.fake->running(), 1);
+    }
+
+    void aCallThatFailsAfterTheHelperSaidHelloLeavesTheHelperRunning()
+    {
+        host::Fixture fixture;
+        fixture.fake->failAfterStart(QStringLiteral("org.freedesktop.DBus.Error.NoReply"),
+                                     scaledMs(800));
+        QVERIFY(fixture.fake->registerService());
+        HostLauncher launcher(fixture.config());
+        launcher.start();
+        QVERIFY(waitForState(launcher, State::Host));
+        QTest::qWait(scaledMs(1500));
+        QCOMPARE(launcher.state(), State::Host);
+        QCOMPARE(launcher.failure(), Failure::None);
+        QCOMPARE(fixture.fake->calls().size(), 1);
+        QCOMPARE(fixture.fake->running(), 1);
     }
 
     void theEventLoopKeepsRunningWhileAHelperHangsAndIsKilled()

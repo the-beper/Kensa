@@ -44,6 +44,12 @@ class FakeFlatpakDevelopment : public QDBusVirtualObject {
     void failThroughDescriptor(const QString &errorName, const QString &message);
     // HostCommand answers this long after it has started the process
     void delayReplies(int milliseconds) { m_delayMs = milliseconds; }
+    // HostCommand starts the process, then fails with this error after this long, as a call that runs out of time does
+    void failAfterStart(const QString &errorName, int milliseconds)
+    {
+        m_lateError = errorName;
+        m_lateErrorMs = milliseconds;
+    }
     // Sends a signal to the process group of every process that is still running
     void signalAll(int signal);
     // The number of started processes that have not ended
@@ -74,6 +80,8 @@ class FakeFlatpakDevelopment : public QDBusVirtualObject {
     QString m_connectionName;
     QDBusConnection m_connection;
     int m_delayMs = 0;
+    QString m_lateError;
+    int m_lateErrorMs = 0;
     QList<Failure> m_failures;
     QHash<uint, Child> m_children;
     QList<Call> m_calls;

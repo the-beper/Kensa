@@ -227,10 +227,15 @@ void HostLauncher::onCallFinished(quint64 generation, bool throughDescriptor,
         return;
     }
     m_awaitingReply = false;
+    // The static helper often says hello on the socket before the reply has crossed the bus and its proxy
+    const bool helloFirst = m_hello.has_value();
     if (reply.isError()) {
         const QDBusError error = reply.error();
         qCInfo(lcHost, "HostCommand failed: %s: %s", qPrintable(error.name()),
                qPrintable(error.message()));
+        // A helper that already answers is not replaced because the call that started it ran out of time
+        if (helloFirst)
+            return;
         if (HostCall::isMissingGrant(error))
             degrade(Failure::NoGrant);
         else if (throughDescriptor)
@@ -244,7 +249,8 @@ void HostLauncher::onCallFinished(quint64 generation, bool throughDescriptor,
         helperFailed(Failure::Exited);
         return;
     }
-    m_helloTimer.start(m_config.timing.helloMs);
+    if (!helloFirst)
+        m_helloTimer.start(m_config.timing.helloMs);
 }
 
 void HostLauncher::onHostCommandExited(uint pid, uint status)

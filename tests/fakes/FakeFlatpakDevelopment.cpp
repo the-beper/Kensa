@@ -187,6 +187,12 @@ void FakeFlatpakDevelopment::hostCommand(const QDBusMessage &message,
     connect(process, &QProcess::finished, this,
             [this, pid](int code, QProcess::ExitStatus status) { emitExited(pid, status, code); });
 
+    if (!m_lateError.isEmpty()) {
+        const QDBusMessage error = message.createErrorReply(m_lateError, QStringLiteral("Timeout"));
+        message.setDelayedReply(true);
+        QTimer::singleShot(m_lateErrorMs, this, [connection, error] { connection.send(error); });
+        return;
+    }
     const QDBusMessage reply = message.createReply(QVariant::fromValue(pid));
     if (m_delayMs <= 0) {
         connection.send(reply);
