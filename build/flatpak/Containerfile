@@ -4,8 +4,13 @@ FROM registry.fedoraproject.org/fedora:45
 
 # The Flatpak builder and the smoke test run here, which the scripts start with rootless podman on the host. Python 3 checks the installed bundle's grants against the reviewed list, `binutils` has the readelf of the helper's checks and `diffutils` the cmp of the icon checks
 RUN dnf install -y --setopt=install_weak_deps=False \
-        flatpak flatpak-builder ostree squashfs-tools curl git dbus-daemon python3 diffutils binutils \
+        flatpak flatpak-builder ostree squashfs-tools curl git dbus-daemon python3 python3-pip python3-aiohttp diffutils binutils \
     && dnf clean all
+
+# For flatpak-cargo-generator.py (build-flatpak.sh), with python3-aiohttp above. Exact version and wheel hash, no dependencies: bump by hand, the hash is `urls[].digests.sha256` of the wheel in https://pypi.org/pypi/tomlkit/<version>/json
+RUN printf 'tomlkit==0.15.2 --hash=sha256:05562412163a3037b94497385fb7f9204c637bc605af7a48199e41cf2272f437\n' > /tmp/requirements.txt \
+    && pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
 
 # Links the ghcr.io package to the repository, so the workflows can pull it with GITHUB_TOKEN
 LABEL org.opencontainers.image.source="https://github.com/the-beper/Kensa"
