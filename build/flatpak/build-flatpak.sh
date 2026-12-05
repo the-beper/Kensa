@@ -51,6 +51,8 @@ mkdir -p "$staged"
 tar -C "$root" --null --files-from=- --ignore-failed-read -cf - | tar -C "$staged" -xf -
 [ -f "$staged/build/flatpak/$id.yml" ] || { echo "build-flatpak.sh: no file list on standard input; run it on the host, in a git checkout" >&2; exit 1; }
 
+# The crate sources need these two before anything is installed or built
+python3 -E -P -c 'import aiohttp, tomlkit' || { echo "build-flatpak.sh: the Flatpak image lacks aiohttp or tomlkit: rebuild it (podman rmi $image)" >&2; exit 1; }
 flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 # The pins are shared with the smoke test, and build/release/verify_runtime_pins.py checks them against the manifest
 # shellcheck source=build/flatpak/runtime-pins.conf
@@ -83,10 +85,11 @@ mkdir -p dist
 generator=$builder/flatpak-cargo-generator.py
 curl -fsSL --retry 3 -o "$generator" https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/9d86d336a39b9af38b86f114b6ce5820fe260f91/cargo/flatpak-cargo-generator.py
 echo "0a2db6be87d75910facef28ab46d4d6460802e8419ab850d0caa6a364d26b380  $generator" | sha256sum -c - >/dev/null || { echo "build-flatpak.sh: flatpak-cargo-generator.py is not the pinned file" >&2; exit 1; }
-# Not python3 -I: Fedora puts the pip-installed tomlkit under /usr/local, which isolated mode skips
-python3 "$generator" "$staged/Cargo.lock" -o "$staged/build/flatpak/cargo-sources.json"
+# Not python3 -I: Fedora puts the pip-installed tomlkit under /usr/local, which isolated mode skips. -E and -P ignore the environment and the working directory
+python3 -E -P "$generator" "$staged/Cargo.lock" -o "$staged/build/flatpak/cargo-sources.json"
 # Cargo deprecated the extensionless config file, which the generator still writes
 sed -i 's/"dest-filename": "config"/"dest-filename": "config.toml"/' "$staged/build/flatpak/cargo-sources.json"
+grep -q '"dest-filename": "config.toml"' "$staged/build/flatpak/cargo-sources.json" || { echo "build-flatpak.sh: the generator wrote no cargo config" >&2; exit 1; }
 
 cd "$staged/build/flatpak"
 # --ccache: the SDK ships /usr/bin/ccache and flatpak-builder keeps the cache in the state directory, which CI restores

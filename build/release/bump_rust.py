@@ -62,6 +62,8 @@ def rewrite_manifest(manifest: str, archives: dict[tuple[str, str], tuple[str, s
     """Each archive source of the manifest with its new URL and SHA-256."""
 
     def replace(match: re.Match[str]) -> str:
+        if (match["arch"], match["dest"]) not in archives:
+            raise BumpError(f"the manifest has an archive source the release has no component for: {match['arch']} {match['dest']}")
         url, sha256 = archives[(match["arch"], match["dest"])]
         text = match.group(0)
         return text.replace(match["url"], url, 1).replace(match["sha256"], sha256, 1)

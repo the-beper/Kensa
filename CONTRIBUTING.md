@@ -70,7 +70,7 @@ build/build-env.sh cargo test
 build/build-env.sh cargo run -p kensa-helper -- self-test
 ```
 
-The image carries the toolchain that `rust-toolchain.toml` names: the Rust release of the official archives that the Flatpak manifest also names (1.98.1), with Clippy, rustfmt and the musl targets of both architectures, so development, CI and the Flatpak use one compiler. A development build is for the host's gnu target. The Flatpak builds the static `<arch>-unknown-linux-musl` binary with the `helper` profile of the root `Cargo.toml` (fat LTO, `opt-level = "s"`, `panic = "abort"`, stripped). Cargo and CMake do not call each other.
+The image carries the toolchain that `rust-toolchain.toml` names: the Rust release of the official archives that the Flatpak manifest also names, with Clippy, rustfmt and the musl targets of both architectures, so development, CI and the Flatpak use one compiler. A development build is for the host's gnu target. The Flatpak builds the static `<arch>-unknown-linux-musl` binary with the `helper` profile of the root `Cargo.toml` (fat LTO, `opt-level = "s"`, `panic = "abort"`, stripped). Cargo and CMake do not call each other.
 
 `build/dev-run.sh` builds the development tree and runs `kensa` from the development image (`build/dev.Containerfile`: the build image plus the Breeze style and the KDE platform theme) on the desktop's Wayland session, with its data on a tmpfs, so nothing outlives the run and the installed Flatpak's data is untouched. With `--shots=` it renders the window offscreen into PNG files under `tmp/shots` instead, for a review of the look. It is not the Flatpak: the container has its own PID namespace, a private session bus and no portals.
 
@@ -106,6 +106,14 @@ CI runs the same script, and a new check goes there.
 | build | qmllint | Every `src/qml/*.qml` must be registered in `CMakeLists.txt`, then the `kensa_ui_qmllint` target; `src/.qmllint.ini` makes any warning fail it |
 
 CI (`.github/workflows/ci.yml`) runs the two phases as the `gates` and `check` jobs side by side in the build image, and the `flatpak` job on both architectures ([Flatpak](#flatpak)). A `deny` job runs `cargo deny check` (advisories, licenses, bans and sources of `deny.toml`, over the gnu and musl targets of both architectures) on code changes and every Monday on `main`, with `cargo-deny` downloaded at its pinned version and checked by SHA-256 (`DENY_VERSION` and `DENY_SHA256` in `ci.yml`: the release's own `.sha256` file), so a new version needs no image change; a weekly run starts only this job. The `changes` job skips what a pull request cannot affect (a change of prose alone runs only `gates`, which checks its links), and the final `required` job is green only when every job that had to run passed, so it is the one check to require. CI sets `KENSA_TEST_TIMEOUT_SCALE=3` ([UI tests](#ui-tests)).
+
+`cargo deny --locked check` is not part of `check.sh`: only CI runs it, with the pinned `cargo-deny` that the `deny` job downloads. To run it locally, fetch the same release in the build container (take the version and checksum from `ci.yml`):
+
+```sh
+build/build-env.sh sh -c 'd=/buildtmp/tools/cargo-deny; mkdir -p $d && cd $d && v=0.20.2 && t=cargo-deny-$v-x86_64-unknown-linux-musl.tar.gz &&
+    curl -fsSLO https://github.com/EmbarkStudios/cargo-deny/releases/download/$v/$t && echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  $t" | sha256sum -c - &&
+    tar -xzf $t --strip-components=1 && cd - && PATH=$d:$PATH cargo deny --locked check'
+```
 
 cppcheck runs once with `--enable=style`, which also covers the warning, performance and portability findings. A false positive gets an inline `// cppcheck-suppress <id> ; <reason>` on the line before it. Only these ids are switched off, for the whole tree or for `tests/`, because their findings are almost always false positives or a matter of taste; a new one goes in this table and in `build/check.sh`, and `test_repo_consistency` checks that the two match:
 

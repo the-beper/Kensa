@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Kensa contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# The rustc of the pinned rust-stable extension: the musl rust-std archives in the Flatpak manifest must match it
+# The Rust release of the development image, CI and the Flatpak build: the official archives in the Flatpak manifest must be this release (build/release/bump_rust.py moves them together)
 [toolchain]
 channel = "1.98.1"
 profile = "minimal"

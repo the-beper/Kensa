@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
-use std::future::poll_fn;
+use std::fmt::{Display, Write as _};
+use std::future::{Future, poll_fn};
 use std::io::{self, Write};
 use std::pin::pin;
 use std::task::Poll;
@@ -17,6 +17,9 @@ use zruntime::SharedRuntime;
 
 const WATCH_WINDOW: Duration = Duration::from_secs(5);
 const JOB_DEADLINE: Duration = Duration::from_secs(5);
+// One deadline for each call, the connect included, as the helper's rules ask for D-Bus calls
+const CALL_DEADLINE: Duration = Duration::from_secs(5);
+const SYSTEMD: &str = "org.freedesktop.systemd1";
 const UNIT_PATHS: &str = "/org/freedesktop/systemd1/unit";
 
 // The fixed program of the transient unit: no argument of the command line reaches it
@@ -84,11 +87,35 @@ enum Event {
     PropertiesChanged,
 }
 
+/// Text that came over the bus, safe to print: control characters and non-ASCII are escaped
+fn clean(text: &str) -> String {
+    text.escape_default().to_string()
+}
+
+fn failure(what: &str, error: impl Display) -> io::Error {
+    io::Error::other(format!("{what}: {}", clean(&error.to_string())))
+}
+
+/// Runs one call under its deadline
+async fn within<T>(
+    runtime: &SharedRuntime,
+    what: &str,
+    call: impl Future<Output = zbus::Result<T>>,
+) -> io::Result<T> {
+    match runtime.timeout(CALL_DEADLINE, call).await {
+        Ok(result) => result.map_err(|error| failure(what, error)),
+        Err(_) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{what}: no reply within {} s", CALL_DEADLINE.as_secs()),
+        )),
+    }
+}
+
 impl Report {
     fn count_units(&mut self, rows: &[UnitRow]) {
         self.units = rows.len();
         for row in rows {
-            *self.by_active_state.entry(row.3.clone()).or_default() += 1;
+            *self.by_active_state.entry(clean(&row.3)).or_default() += 1;
         }
     }
 
@@ -116,45 +143,66 @@ impl Report {
 
 /// Lists the units of the system manager, subscribes to its signals and counts the unit changes of a few seconds
 pub fn spike_units() -> io::Result<String> {
-    zbus::block_on(list_and_watch()).map_err(io::Error::other)
+    zbus::block_on(list_and_watch())
 }
 
-async fn list_and_watch() -> zbus::Result<String> {
-    let connection = Connection::system().await?;
-    let manager = ManagerProxy::new(&connection).await?;
+async fn list_and_watch() -> io::Result<String> {
+    let runtime = SharedRuntime::current()?;
+    let connection = within(&runtime, "connect to the system bus", Connection::system()).await?;
+    let manager = within(&runtime, "create the proxy", ManagerProxy::new(&connection)).await?;
     let mut report = Report::default();
 
     // Listening comes first, so that no change between the list and the end of the window is missed
-    let mut new = pin!(manager.receive_unit_new().await?);
-    let mut removed = pin!(manager.receive_unit_removed().await?);
+    let new = within(&runtime, "listen for UnitNew", manager.receive_unit_new()).await?;
+    let removed = within(
+        &runtime,
+        "listen for UnitRemoved",
+        manager.receive_unit_removed(),
+    )
+    .await?;
+    let (mut new, mut removed) = (pin!(new), pin!(removed));
+    // Only the manager's own signals count: any other peer can send a PropertiesChanged
     let properties = MatchRule::builder()
         .msg_type(Type::Signal)
+        .sender(SYSTEMD)
         .interface("org.freedesktop.DBus.Properties")
         .member("PropertiesChanged")
         .path_namespace(UNIT_PATHS)
-        .build()?;
-    let mut changed = pin!(MessageStream::for_match_rule(properties, &connection, None).await?);
-    manager.subscribe().await?;
-    report.count_units(&manager.list_units().await?);
+        .build()
+        .map_err(|error| failure("build the match rule", error))?;
+    let changed = within(
+        &runtime,
+        "listen for PropertiesChanged",
+        MessageStream::for_match_rule(properties, &connection, None),
+    )
+    .await?;
+    let mut changed = pin!(changed);
+    within(&runtime, "Subscribe", manager.subscribe()).await?;
+    report.count_units(&within(&runtime, "ListUnits", manager.list_units()).await?);
 
     let deadline = Instant::now() + WATCH_WINDOW;
-    let runtime = SharedRuntime::current()?;
-    loop {
+    while Instant::now() < deadline {
         let next = poll_fn(|cx| {
             if let Poll::Ready(item) = new.as_mut().poll_next(cx) {
-                return Poll::Ready(item.map(|_| Event::UnitNew));
+                return Poll::Ready(item.map(|_| Ok(Event::UnitNew)));
             }
             if let Poll::Ready(item) = removed.as_mut().poll_next(cx) {
-                return Poll::Ready(item.map(|_| Event::UnitRemoved));
+                return Poll::Ready(item.map(|_| Ok(Event::UnitRemoved)));
             }
             if let Poll::Ready(item) = changed.as_mut().poll_next(cx) {
-                return Poll::Ready(item.map(|_| Event::PropertiesChanged));
+                return Poll::Ready(item.map(|message| message.map(|_| Event::PropertiesChanged)));
             }
             Poll::Pending
         });
         match runtime.timeout_at(deadline, next).await {
-            Ok(Some(event)) => report.count_event(&event),
-            Ok(None) | Err(_) => break,
+            Ok(Some(Ok(event))) => report.count_event(&event),
+            Ok(Some(Err(error))) => return Err(failure("a signal stream", error)),
+            Ok(None) => {
+                return Err(io::Error::other(
+                    "a signal stream closed before the window ended",
+                ));
+            }
+            Err(_) => break,
         }
     }
     Ok(report.render())
@@ -162,46 +210,83 @@ async fn list_and_watch() -> zbus::Result<String> {
 
 /// Starts a harmless transient unit on the user manager and waits for its job: the one write call of the spike, behind its own subcommand
 pub fn spike_transient_unit() -> io::Result<String> {
-    zbus::block_on(start_transient()).map_err(io::Error::other)
+    zbus::block_on(start_transient())
 }
 
-async fn start_transient() -> zbus::Result<String> {
-    let connection = Connection::session().await?;
-    let manager = ManagerProxy::new(&connection).await?;
+async fn start_transient() -> io::Result<String> {
+    let runtime = SharedRuntime::current()?;
+    let connection = within(
+        &runtime,
+        "connect to the session bus",
+        Connection::session(),
+    )
+    .await?;
+    let manager = within(&runtime, "create the proxy", ManagerProxy::new(&connection)).await?;
     let name = format!("kensa-spike-{}.service", std::process::id());
-    let mut jobs = pin!(manager.receive_job_removed().await?);
+    let jobs = within(
+        &runtime,
+        "listen for JobRemoved",
+        manager.receive_job_removed(),
+    )
+    .await?;
+    let mut jobs = pin!(jobs);
+    // The manager sends JobRemoved only to clients that subscribed
+    within(&runtime, "Subscribe", manager.subscribe()).await?;
 
     let exec_start = Structure::builder()
         .add_field(TRANSIENT_PROGRAM)
         .add_field(vec!["true"])
         .add_field(false)
-        .build()?;
+        .build()
+        .map_err(|error| failure("build ExecStart", error))?;
     let mut exec_starts = Array::new(&zbus::signature!("(sasb)"));
-    exec_starts.append(Variant::from(exec_start))?;
+    exec_starts
+        .append(Variant::from(exec_start))
+        .map_err(|error| failure("build ExecStart", error))?;
     let properties = [
         ("Description", Variant::from("Kensa spike")),
         ("Type", Variant::from("oneshot")),
+        ("CollectMode", Variant::from("inactive-or-failed")),
         ("ExecStart", Variant::from(exec_starts)),
     ];
-    let job = manager
-        .start_transient_unit(&name, "fail", &properties, &[])
-        .await?;
+    let job = within(
+        &runtime,
+        "StartTransientUnit",
+        manager.start_transient_unit(&name, "fail", &properties, &[]),
+    )
+    .await?;
 
-    let runtime = SharedRuntime::current()?;
     let deadline = Instant::now() + JOB_DEADLINE;
     let result = loop {
+        if Instant::now() >= deadline {
+            return Err(io::Error::other(
+                "the job did not finish within its deadline",
+            ));
+        }
         let next = poll_fn(|cx| jobs.as_mut().poll_next(cx));
         match runtime.timeout_at(deadline, next).await {
             Ok(Some(signal)) => {
-                let args = signal.args()?;
+                let args = signal
+                    .args()
+                    .map_err(|error| failure("read JobRemoved", error))?;
                 if args.unit == name {
                     break args.result;
                 }
             }
-            Ok(None) => break String::from("stream ended"),
-            Err(_) => break String::from("timeout"),
+            Ok(None) => return Err(io::Error::other("the JobRemoved stream closed")),
+            Err(_) => {
+                return Err(io::Error::other(
+                    "the job did not finish within its deadline",
+                ));
+            }
         }
     };
+    if result != "done" {
+        return Err(io::Error::other(format!(
+            "the job of {name} ended with {}",
+            clean(&result)
+        )));
+    }
     Ok(format!("unit={name}\njob={job}\nresult={result}\n"))
 }
 
@@ -250,5 +335,17 @@ mod tests {
             "units=3\nactive_state.active=2\nactive_state.failed=1\nwatch_seconds=5\n\
              unit_new=1\nunit_removed=1\nproperties_changed=2\n"
         );
+    }
+
+    #[test]
+    fn text_from_the_bus_is_escaped_before_it_is_printed() {
+        let mut report = Report::default();
+        report.count_units(&[row("a.service", "act\u{1b}[31mive\nx")]);
+        assert_eq!(
+            report.render().lines().nth(1),
+            Some("active_state.act\\u{1b}[31mive\\nx=1")
+        );
+        let error = failure("call", "bad\u{7}\r\nnews");
+        assert_eq!(error.to_string(), "call: bad\\u{7}\\r\\nnews");
     }
 }

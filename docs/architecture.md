@@ -17,7 +17,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 Kensa is a task manager for KDE Plasma 6 made of two programs: `kensa`, a C++20, Qt 6 and Kirigami application that runs in the Flatpak sandbox and owns the whole interface, and `kensa-helper`, a Rust program built as a static binary that does the work on the host behind a closed, versioned protocol.
 
-This page is for contributors: the design, the rules at the boundary between the two programs, and a map of the code. How to build, test and check it is in [CONTRIBUTING.md](../CONTRIBUTING.md). Most of the design is not built yet. The tree holds the window with a placeholder page and a helper that runs a self-test, and every part that does not exist yet is marked as planned.
+This page is for contributors: the design, the rules at the boundary between the two programs, and a map of the code. How to build, test and check it is in [CONTRIBUTING.md](../CONTRIBUTING.md). Most of the design is not built yet. The tree holds the window with a placeholder page and a helper that runs a self-test (and, in a build with the `spikes` feature only, two temporary systemd checks), and every part that does not exist yet is marked as planned.
 
 ## Overview
 
@@ -56,7 +56,7 @@ flowchart LR
 | `kensa-helper serve --sandboxed` | In the sandbox, a child of `kensa` | The degraded mode: system-wide counters only | Planned |
 | `kensa-helper act` | On the host, as root through `pkexec`; one action, then it exits | Actions on other users' processes, and raised priority | Planned |
 | `kensa-helper self-test` | Anywhere | Prints what the helper sees of the system it runs on, as `key=value` lines | Exists |
-| `kensa-helper spike-units` and `spike-transient-unit` | On the host | Temporary checks of the systemd client: the first lists the units of the system manager, subscribes and counts unit changes for 5 s (read only); the second starts a harmless transient unit, `kensa-spike-<pid>.service` running `/usr/bin/true`, on the user manager (a write). Neither takes an argument | Exists |
+| `kensa-helper spike-units` and `spike-transient-unit` | On the host | Temporary checks of the systemd client: the first lists the units of the system manager, subscribes and counts unit changes for 5 s (read only); the second starts a harmless transient unit, `kensa-spike-<pid>.service` running `/usr/bin/true`, on the user manager (a write). Neither takes an argument, and both exist only in a build with the `spikes` Cargo feature, which no release and not the Flatpak enables. Both are deleted when the systemd client of the Services page replaces them | Exists, behind a feature |
 
 The rest of this section is planned.
 
@@ -94,7 +94,7 @@ The degraded mode is also what runs when `--talk-name=org.freedesktop.Flatpak` i
 
 The helper is the only code of Kensa outside the sandbox. It is not a boundary against Kensa's own interface, which can already start host commands through the same grant. Its rules matter because the administrator path reuses its code, and because a closed set of requests can be reviewed while a "run this" primitive cannot.
 
-The rules bind every change to `helper/`, to the protocol and to the code of the interface that speaks it. Today the helper has only `--version` and `self-test`, and of these rules only the lints already apply (in `helper/Cargo.toml`).
+The rules bind every change to `helper/`, to the protocol and to the code of the interface that speaks it. Today the helper has `--version` and `self-test` and, behind the `spikes` feature, two systemd checks (typed, no argument, a 5 s deadline on every D-Bus call); of these rules only the lints and those deadlines already apply (in `helper/Cargo.toml` and `helper/src/bus.rs`).
 
 | Rule | Detail |
 | --- | --- |
@@ -111,7 +111,7 @@ The rules bind every change to `helper/`, to the protocol and to the code of the
 | Start | The helper closes fd 4 (its own file) at once, sets its process name, and drops `LD_PRELOAD` and `LD_LIBRARY_PATH` before it starts any host tool |
 | Panics | Parsers return errors. Clippy's `unwrap_used`, `expect_used` and `indexing_slicing` are denied, and the `helper` profile the Flatpak builds with has `panic = "abort"`, so a panic that slips through ends the helper and the restart path takes over |
 | `unsafe` | Forbidden in the whole crate for now. When the raw system calls arrive (`pidfd_open`, `pidfd_send_signal`, `ioprio_set` and the others without a safe wrapper), they live in one `sys` module, each `unsafe` block with a `// SAFETY:` comment, and `unsafe` stays forbidden everywhere else |
-| Libraries | The standard library and `zbus` with only the `proxy` and `default-rt` features (its own single-threaded runtime, no tokio and no async-io), and later `prost` and `libc`; any other crate needs a reason in review and a row in [THIRD_PARTY.md](../THIRD_PARTY.md). `deny.toml` checks licenses, sources and advisories of the whole graph. No NSS and no `dlopen`: the helper reads `/etc/passwd` and asks the userdb socket for user names |
+| Libraries | The standard library; `zbus` with only the `proxy` and `default-rt` features (its own single-threaded runtime, so no tokio and no async-io) and `zruntime`, that runtime, named only to put a deadline on each wait, both behind the `spikes` feature until the systemd client is written; later `prost` and `libc`; any other crate needs a reason in review and a row in [THIRD_PARTY.md](../THIRD_PARTY.md). `deny.toml` checks licenses, sources and advisories of the whole graph. No NSS and no `dlopen`: the helper reads `/etc/passwd` and asks the userdb socket for user names |
 | Hardware | The helper never wakes a runtime-suspended GPU: it reads the device's `power/runtime_status` before any other file of it |
 | Files | The helper writes only the `Hidden=true` autostart copies the user asks for, and keeps no state on the host, so nothing of it outlives an uninstall |
 | Documentation | A change of the boundary updates this page and [SECURITY.md](../SECURITY.md) in the same change |

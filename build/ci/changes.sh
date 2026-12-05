@@ -18,6 +18,14 @@ is_doc() {
     return 1
 }
 
+# The files build/license-files.txt installs with the app: prose to look at, but part of the bundle
+is_shipped_notice() {
+    case $1 in
+        LICENSE | THIRD_PARTY.md | third_party/*) return 0 ;;
+    esac
+    return 1
+}
+
 # Every input that can change the bundle or the way it is built: the C++, QML and Rust sources, CMake, the data files, the catalogs, the licences, the build scripts and the workflows
 is_packaging() {
     case $1 in
@@ -67,6 +75,11 @@ else
     while IFS= read -r f; do
         [ -n "$f" ] || continue
         gates=true
+        if is_shipped_notice "$f"; then
+            code=true
+            packaging=true
+            continue
+        fi
         is_doc "$f" && continue
         code=true
         if is_packaging "$f"; then packaging=true; fi

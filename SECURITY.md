@@ -17,7 +17,7 @@ No release is published yet (0.0.1 is a development build), so fixes land on `ma
 
 ## Scope and threat model
 
-Kensa is a task manager: it is meant to show the processes, services and users of the computer and to act on them, so its security rests on the boundary between the interface, which runs in the Flatpak sandbox, and the host. Today only the interface exists. The bundle does not reach the host, and `kensa-helper`, the program that will, only runs a self-test that reports what it sees of the system it runs on.
+Kensa is a task manager: it is meant to show the processes, services and users of the computer and to act on them, so its security rests on the boundary between the interface, which runs in the Flatpak sandbox, and the host. Today only the interface exists. The bundle does not reach the host, and `kensa-helper`, the program that will, only runs a self-test that reports what it sees of the system it runs on. A build with the `spikes` Cargo feature, which no release and not the Flatpak enables, also has two temporary commands that talk to systemd over D-Bus (one starts a harmless transient unit); they take no argument, and the bundle does not contain them.
 
 ### Sandbox grants
 

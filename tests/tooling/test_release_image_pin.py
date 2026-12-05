@@ -318,7 +318,7 @@ class WorkflowImagePinTest(unittest.TestCase):
     def test_ci_build_jobs_share_one_image(self) -> None:
         jobs = split_jobs(CI)
         images = {}
-        for name in ("check", "gates"):
+        for name in ("check", "gates", "deny"):
             with self.subTest(job=name):
                 found = re.findall(r"^      image: (.*)$", jobs[name], flags=re.MULTILINE)
                 self.assertEqual(len(found), 1)
@@ -333,6 +333,7 @@ class WorkflowImagePinTest(unittest.TestCase):
                 self.assertEqual(permissions_of(jobs[name])["packages"], "read")
                 self.assertIn("password: ${{ github.token }}", jobs[name])
         self.assertEqual(images["check"], images["gates"])
+        self.assertEqual(images["check"], images["deny"])
 
     def test_the_jobs_wait_for_the_images_job_only_until_the_images_are_pinned(self) -> None:
         jobs = split_jobs(CI)
@@ -345,6 +346,8 @@ class WorkflowImagePinTest(unittest.TestCase):
                     # On the first push the tag they run in exists only once the images job has pushed it
                     self.assertEqual(needs_of(jobs[name]), ["changes", "images"])
                     self.assertEqual(condition_of(jobs[name]), WAITING % FLAG_OF[name])
+        if PINNED:
+            self.assertEqual(needs_of(jobs["deny"]), ["changes"])
         self.assertEqual(needs_of(jobs["flatpak"]), ["changes"])
         self.assertNotIn("needs.images", jobs["flatpak"])
         # A failed image build still fails a push

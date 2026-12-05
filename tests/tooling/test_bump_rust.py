@@ -3,6 +3,7 @@
 """build/release/bump_rust.py moves the Rust release of the toolchain file, the build image and the Flatpak manifest together, and only to a state that the gate of verify_runtime_pins.py accepts."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 from pathlib import Path
 import re
@@ -31,7 +32,7 @@ def channel(version: str, date: str = "2030-01-02", skip: tuple[str, str] | None
             if skip == (package, target):
                 continue
             url = f"https://static.rust-lang.org/dist/{date}/{package}-{version}-{target}.tar.xz"
-            digest = f"{abs(hash((package, target, version))):064x}"[-64:]
+            digest = hashlib.sha256(f"{package} {target} {version}".encode()).hexdigest()
             lines += ["", f"[pkg.{package}.target.{target}]", "available = true", f'xz_url = "{url}"', f'xz_hash = "{digest}"']
     return "\n".join(lines) + "\n"
 
@@ -65,6 +66,10 @@ class BumpRust(unittest.TestCase):
         for version in ("stable", "1.200", "1.200.3-beta.1"):
             with self.subTest(version=version), self.assertRaises(bump_rust.BumpError):
                 bump_rust.rewrite(version, channel(version), TOOLCHAIN, CONTAINERFILE, MANIFEST, VERIFIER)
+
+    def test_an_unknown_component_in_the_manifest_is_a_bump_error(self) -> None:
+        with self.assertRaisesRegex(bump_rust.BumpError, "no component for"):
+            bump_rust.rewrite_manifest(MANIFEST.replace("dest: rust/cargo\n", "dest: rust/other\n", 1), bump_rust.read_channel(channel("1.200.3"), "1.200.3", VERIFIER), VERIFIER)
 
     def test_a_manifest_the_gate_would_not_recognise_is_refused(self) -> None:
         with self.assertRaisesRegex(bump_rust.BumpError, "one archive source per arch and component"):

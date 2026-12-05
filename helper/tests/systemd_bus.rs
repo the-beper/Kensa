@@ -7,19 +7,27 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use zbus::object_server::SignalEmitter;
 use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Variant, connection, interface};
 
 const MANAGER_PATH: &str = "/org/freedesktop/systemd1";
 const UNIT_PATH: &str = "/org/freedesktop/systemd1/unit/fake_2eservice";
+// The helper's own deadline for a call is 5 s: a run that takes longer than this is hung
+const RUN_LIMIT: Duration = Duration::from_secs(40);
 
 type Program = (String, Vec<String>, bool);
-type TransientCalls = Arc<Mutex<Vec<(String, String, Vec<Program>)>>>;
+struct Transient {
+    name: String,
+    mode: String,
+    collect_mode: String,
+    programs: Vec<Program>,
+}
 type UnitRow = (
     String,
     String,
@@ -34,12 +42,18 @@ type UnitRow = (
 );
 
 struct Fake {
-    transient_calls: TransientCalls,
+    transient_calls: Arc<Mutex<Vec<Transient>>>,
+    // ListUnits never answers
+    hang: bool,
+    job_result: &'static str,
 }
 
 #[interface(name = "org.freedesktop.systemd1.Manager")]
 impl Fake {
-    fn list_units(&self) -> Vec<UnitRow> {
+    async fn list_units(&self) -> Vec<UnitRow> {
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
         let unit = |name: &str, active: &str| -> UnitRow {
             (
                 name.to_owned(),
@@ -96,21 +110,27 @@ impl Fake {
         _aux: Vec<(String, Vec<(String, OwnedVariant)>)>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<OwnedObjectPath> {
-        let exec_start = properties
-            .into_iter()
-            .find(|(key, _)| key == "ExecStart")
-            .ok_or_else(|| zbus::fdo::Error::InvalidArgs("no ExecStart".into()))?
-            .1;
-        let programs: Vec<Program> = exec_start
+        let mut by_key: HashMap<_, _> = properties.into_iter().collect();
+        let invalid = |what: &str| zbus::fdo::Error::InvalidArgs(what.into());
+        let programs: Vec<Program> = by_key
+            .remove("ExecStart")
+            .ok_or_else(|| invalid("no ExecStart"))?
             .try_into()
-            .map_err(|_| zbus::fdo::Error::InvalidArgs("ExecStart is not a(sasb)".into()))?;
-        self.transient_calls
-            .lock()
-            .unwrap()
-            .push((name.clone(), mode, programs));
+            .map_err(|_| invalid("ExecStart is not a(sasb)"))?;
+        let collect_mode: String = by_key
+            .remove("CollectMode")
+            .ok_or_else(|| invalid("no CollectMode"))?
+            .try_into()
+            .map_err(|_| invalid("CollectMode is not a string"))?;
+        self.transient_calls.lock().unwrap().push(Transient {
+            name: name.clone(),
+            mode,
+            collect_mode,
+            programs,
+        });
         let job = ObjectPath::try_from("/org/freedesktop/systemd1/job/1").unwrap();
         // The helper listens for the job before the call, so a signal sent before the reply is read after it
-        Self::job_removed(&emitter, 1, job.clone(), &name, "done").await?;
+        Self::job_removed(&emitter, 1, job.clone(), &name, self.job_result).await?;
         Ok(job.into())
     }
 
@@ -138,17 +158,36 @@ impl Fake {
     ) -> zbus::Result<()>;
 }
 
-struct Bus {
-    daemon: Child,
-    address: String,
+// Kills the daemon whatever happens after it started, a failed expect included
+struct Daemon {
+    child: Child,
     dir: PathBuf,
-    // Kept so the connection serves the fake until the test ends
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct Bus {
+    // Declared before the daemon, so the connection goes first
     _connection: Connection,
-    transient_calls: TransientCalls,
+    _daemon: Daemon,
+    address: String,
+    transient_calls: Arc<Mutex<Vec<Transient>>>,
+}
+
+struct Run {
+    success: bool,
+    stdout: String,
+    stderr: String,
 }
 
 impl Bus {
-    fn start(name: &str) -> Self {
+    fn start(name: &str, hang: bool, job_result: &'static str) -> Self {
         let dir = std::env::temp_dir().join(format!("kensa-bus-{}-{name}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let address = format!(
@@ -165,14 +204,15 @@ impl Bus {
             ),
         )
         .unwrap();
-        let daemon = Command::new("dbus-daemon")
+        let child = Command::new("dbus-daemon")
             .arg(format!("--config-file={}", conf.display()))
             .arg("--nofork")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .expect("dbus-daemon is needed to run these tests");
-        let transient_calls = TransientCalls::default();
+        let daemon = Daemon { child, dir };
+        let transient_calls = Arc::new(Mutex::new(Vec::new()));
         let connection = zbus::block_on(async {
             // The daemon needs a moment before it accepts connections
             let mut last = None;
@@ -183,6 +223,8 @@ impl Bus {
                         MANAGER_PATH,
                         Fake {
                             transient_calls: Arc::clone(&transient_calls),
+                            hang,
+                            job_result,
                         },
                     )
                     .build()
@@ -197,64 +239,129 @@ impl Bus {
         })
         .expect("the fake systemd did not connect");
         Self {
-            daemon,
-            address,
-            dir,
             _connection: connection,
+            _daemon: daemon,
+            address,
             transient_calls,
         }
     }
 
-    fn helper(&self, subcommand: &str) -> (bool, String) {
-        let output = Command::new(env!("CARGO_BIN_EXE_kensa-helper"))
-            .arg(subcommand)
-            .env("DBUS_SYSTEM_BUS_ADDRESS", &self.address)
-            .env("DBUS_SESSION_BUS_ADDRESS", &self.address)
-            .output()
-            .unwrap();
-        (
-            output.status.success(),
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-        )
+    fn helper(&self, subcommand: &str) -> Run {
+        run_helper(subcommand, &self.address)
     }
 }
 
-impl Drop for Bus {
-    fn drop(&mut self) {
-        let _ = self.daemon.kill();
-        let _ = self.daemon.wait();
-        let _ = fs::remove_dir_all(&self.dir);
+fn run_helper(subcommand: &str, address: &str) -> Run {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kensa-helper"))
+        .arg(subcommand)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", address)
+        .env("DBUS_SESSION_BUS_ADDRESS", address)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > RUN_LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{subcommand} did not end within {RUN_LIMIT:?}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let read = |pipe: Option<&mut dyn Read>| {
+        let mut text = String::new();
+        if let Some(pipe) = pipe {
+            pipe.read_to_string(&mut text).unwrap();
+        }
+        text
+    };
+    Run {
+        success: status.success(),
+        stdout: read(child.stdout.as_mut().map(|pipe| pipe as &mut dyn Read)),
+        stderr: read(child.stderr.as_mut().map(|pipe| pipe as &mut dyn Read)),
     }
 }
 
 #[test]
 fn lists_the_units_and_counts_the_changes_of_the_window() {
-    let bus = Bus::start("units");
-    let (ok, out) = bus.helper("spike-units");
-    assert!(ok, "{out}");
+    let bus = Bus::start("units", false, "done");
+    let run = bus.helper("spike-units");
+    assert!(run.success, "{}", run.stderr);
     assert_eq!(
-        out,
+        run.stdout,
         "units=3\nactive_state.active=2\nactive_state.failed=1\nwatch_seconds=5\n\
          unit_new=1\nunit_removed=1\nproperties_changed=2\n"
     );
 }
 
 #[test]
+fn a_call_that_never_replies_fails_the_run_after_its_deadline() {
+    let bus = Bus::start("hang", true, "done");
+    let start = Instant::now();
+    let run = bus.helper("spike-units");
+    assert!(!run.success, "{}", run.stdout);
+    assert!(
+        run.stderr.contains("ListUnits: no reply within 5 s"),
+        "{}",
+        run.stderr
+    );
+    assert!(start.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn no_bus_to_connect_to_fails_both_commands() {
+    for subcommand in ["spike-units", "spike-transient-unit"] {
+        let run = run_helper(subcommand, "unix:path=/nonexistent/kensa-test-bus");
+        assert!(!run.success, "{subcommand}: {}", run.stdout);
+        assert!(
+            run.stderr.starts_with("kensa-helper: connect to the "),
+            "{}",
+            run.stderr
+        );
+    }
+}
+
+#[test]
 fn starts_the_fixed_transient_unit_and_reports_its_job() {
-    let bus = Bus::start("transient");
-    let (ok, out) = bus.helper("spike-transient-unit");
-    assert!(ok, "{out}");
+    let bus = Bus::start("transient", false, "done");
+    let run = bus.helper("spike-transient-unit");
+    assert!(run.success, "{}", run.stderr);
     let calls = bus.transient_calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
-    let (name, mode, programs) = calls.first().unwrap();
+    let call = calls.first().unwrap();
     assert!(
-        name.starts_with("kensa-spike-") && name.ends_with(".service"),
-        "{name}"
+        call.name.starts_with("kensa-spike-") && call.name.ends_with(".service"),
+        "{}",
+        call.name
     );
-    assert_eq!(mode, "fail");
-    assert_eq!(programs.len(), 1);
-    assert_eq!(programs.first().unwrap().0, "/usr/bin/true");
-    assert_eq!(programs.first().unwrap().1, ["true"]);
-    assert!(out.ends_with("result=done\n"), "{out}");
-    assert!(out.starts_with(&format!("unit={name}\n")), "{out}");
+    assert_eq!(call.mode, "fail");
+    assert_eq!(call.collect_mode, "inactive-or-failed");
+    assert_eq!(
+        call.programs,
+        [("/usr/bin/true".to_owned(), vec!["true".to_owned()], false)]
+    );
+    assert!(run.stdout.ends_with("result=done\n"), "{}", run.stdout);
+    assert!(
+        run.stdout.starts_with(&format!("unit={}\n", call.name)),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn a_job_that_does_not_end_with_done_fails_the_run() {
+    let bus = Bus::start("failed-job", false, "failed\u{1b}[31m");
+    let run = bus.helper("spike-transient-unit");
+    assert!(!run.success, "{}", run.stdout);
+    assert!(run.stdout.is_empty());
+    // The result is bus text: printed escaped
+    assert!(
+        run.stderr.contains("ended with failed\\u{1b}[31m"),
+        "{}",
+        run.stderr
+    );
 }

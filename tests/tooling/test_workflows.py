@@ -235,9 +235,9 @@ class Workflows(unittest.TestCase):
         self.assertIn("ghcr.io/the-beper/kensa-build@sha256:", job)
         install = run_of(next(step for step in steps_of(job) if "cargo-deny" in run_of(step)))
         self.assertLess(install.index("sha256sum -c -"), install.index("tar -xzf"))
-        self.assertLess(step_index(steps_of(job), "cargo-deny"), step_index(steps_of(job), "cargo deny check"))
+        self.assertLess(step_index(steps_of(job), "cargo-deny"), step_index(steps_of(job), "cargo deny --locked check"))
         # The weekly run is the only schedule, and it reaches no other job
-        self.assertEqual(re.findall(r"(?m)^  schedule:\n    - cron: .*$", CI.split("\njobs:\n", 1)[0]).__len__(), 1)
+        self.assertEqual(len(re.findall(r"(?m)^  schedule:\n    - cron: .*$", CI.split("\njobs:\n", 1)[0])), 1)
         self.assertRegex(condition_of(job), r"^github\.event_name == 'schedule' \|\| ")
 
     def test_the_images_workflow_builds_the_build_and_flatpak_images_only(self) -> None:

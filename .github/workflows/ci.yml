@@ -71,7 +71,7 @@ jobs:
       CCACHE_COMPRESS: "1"
       CCACHE_NOHASHDIR: "1"
     container:
-      # The digest of the Images run's Digest line, a literal here and in `gates` (the container key reads no file and no env), bumped in a reviewed commit together with flatpak_image_sha256
+      # The digest of the Images run's Digest line, a literal here, in `gates` and in `deny` (the container key reads no file and no env), bumped in a reviewed commit together with flatpak_image_sha256
       image: ghcr.io/the-beper/kensa-build@sha256:78be5b1dff91db40168e848dfe53736e2eca2a9b58e792968c09f1a15c4d5f8a
       # Without credentials the pull is anonymous, and ghcr answers 403 for a private image
       credentials:
@@ -145,7 +145,7 @@ jobs:
       DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
     container:
       # The image of `check`
-      image: ghcr.io/the-beper/kensa-build@sha256:5f7453ec1c120151aec2d9404747f0285798fc97afe0a3c805e695d6572d64e4
+      image: ghcr.io/the-beper/kensa-build@sha256:78be5b1dff91db40168e848dfe53736e2eca2a9b58e792968c09f1a15c4d5f8a
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
@@ -165,7 +165,7 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
 
       - name: Check the dependencies
-        run: cargo deny check
+        run: cargo deny --locked check
 
   # Each arch builds and smoke-tests natively on its own runner, with no emulation, in the kensa-flatpak image that a step before the build pulls by the flatpak_image_sha256 of runtime-pins.conf (build/release/pull-pinned-image.sh)
   flatpak:

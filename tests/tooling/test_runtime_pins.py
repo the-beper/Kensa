@@ -195,7 +195,7 @@ class RuntimePinsTest(unittest.TestCase):
             (checksum, "D" * 64, "needs a nonzero lowercase SHA-256"),
             (f"rustc-{version}-x86_64-unknown-linux-gnu", f"rustc-{version}-x86_64-unknown-linux-musl", "x86_64 rustc archive is not rustc for x86_64-unknown-linux-gnu"),
             (f"rust-std-{version}-aarch64-unknown-linux-musl", f"rust-std-{version}-x86_64-unknown-linux-musl", "aarch64 rust-std-musl archive is not rust-std for aarch64-unknown-linux-musl"),
-            (f"cargo-{version}-aarch64", f"cargo-1.0.0-aarch64", "aarch64 cargo archive is of rustc 1.0.0"),
+            (f"cargo-{version}-aarch64", "cargo-1.0.0-aarch64", "aarch64 cargo archive is of rustc 1.0.0"),
         ):
             with self.subTest(new=new):
                 self.write(MANIFEST, manifest.replace(old, new, 1))
