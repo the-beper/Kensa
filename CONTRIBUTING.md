@@ -22,7 +22,7 @@ This page covers building, checking and packaging Kensa, and the working rules. 
 | Path | Content |
 | --- | --- |
 | `src/` | The C++ and QML app `kensa` (Qt 6.11, KDE Frameworks 6.32, Kirigami): `main.cpp`, and `qml/`, built into the static library `kensa_ui` with the QML module `org.kde.kensa` |
-| `helper/` | The Rust program `kensa-helper`, the one package of the Cargo workspace at the root (`Cargo.toml`, `Cargo.lock`, and `rust-toolchain.toml`, which names the one Rust toolchain) |
+| `helper/` | The Rust program `kensa-helper`, the one package of the Cargo workspace at the root (`Cargo.toml`, `Cargo.lock`, and `rust-toolchain.toml`, which names the one Rust toolchain), and the crates it links: `deny.toml` bounds their licenses, sources and advisories |
 | `tests/` | The C++ tests on the UI harness `UiHarness.h`, `shell_smoke.py`, the repository rules in `test_repo_consistency.py`, and `tooling/`, the Python tests of the build and CI scripts |
 | `cmake/` | `KensaTests.cmake`, the function that registers the C++ tests |
 | `build/Containerfile` | The build image: Fedora 45 with Qt 6, KDE Frameworks 6, ECM, gettext, the Rust toolchain of `rust-toolchain.toml` and the lint tools |
@@ -30,8 +30,9 @@ This page covers building, checking and packaging Kensa, and the working rules. 
 | `build/check.sh` | Every automated check, in two phases (gates, build) |
 | `build/dev-run.sh`, `build/dev.Containerfile` | Runs the development build on the desktop, or renders the window into PNG files |
 | `build/stress.sh` | Repeats tests to find the ones that fail now and then |
-| `build/flatpak/` | The Flatpak image (`Containerfile`), the manifest (`io.github.the_beper.kensa.yml`), the runtime pins (`runtime-pins.conf`), and the build, smoke-test and lint scripts |
-| `build/ci/`, `build/release/` | The CI path selection and cache pruning; pulling a pinned image, and the gates of the Flatpak grants, the runtime pins and the action pins |
+| `build/flatpak/` | The Flatpak image (`Containerfile`), the manifest (`io.github.the_beper.kensa.yml`), the runtime pins (`runtime-pins.conf`), the build, smoke-test and lint scripts, and the check of the static glibc fallback (`gnu-static-fallback.sh`) |
+| `build/crate_licenses.py`, `build/license-files.txt`, `third_party/` | The generator of the crate notices `third_party/crate-licenses.txt`, and the list of the license files every build installs under `share/licenses/` |
+| `build/ci/`, `build/release/` | The CI path selection and cache pruning; pulling a pinned image, the gates of the Flatpak grants, the runtime pins and the action pins, and `bump_rust.py`, which moves the Rust release |
 | `data/` | The desktop file, the AppStream metainfo and the icons (`icons/hicolor`: the scalable SVG, the symbolic icon and the 16, 22, 128 and 256 px PNG renders; `icons/sources`: the 16 and 22 px SVGs drawn on whole pixels, which are not installed) |
 | `po/`, `scripts/po.py` | The gettext catalogs and their tooling |
 | `docs/` | The architecture overview |
@@ -69,7 +70,7 @@ build/build-env.sh cargo test
 build/build-env.sh cargo run -p kensa-helper -- self-test
 ```
 
-The image carries the toolchain that `rust-toolchain.toml` names: the rustc of the Flatpak's rust-stable extension (1.98.1), with Clippy, rustfmt and the musl targets of both architectures, so development, CI and the Flatpak use one compiler. A development build is for the host's gnu target. The Flatpak builds the static `<arch>-unknown-linux-musl` binary with the `helper` profile of the root `Cargo.toml` (fat LTO, `opt-level = "s"`, `panic = "abort"`, stripped). Cargo and CMake do not call each other.
+The image carries the toolchain that `rust-toolchain.toml` names: the Rust release of the official archives that the Flatpak manifest also names (1.98.1), with Clippy, rustfmt and the musl targets of both architectures, so development, CI and the Flatpak use one compiler. A development build is for the host's gnu target. The Flatpak builds the static `<arch>-unknown-linux-musl` binary with the `helper` profile of the root `Cargo.toml` (fat LTO, `opt-level = "s"`, `panic = "abort"`, stripped). Cargo and CMake do not call each other.
 
 `build/dev-run.sh` builds the development tree and runs `kensa` from the development image (`build/dev.Containerfile`: the build image plus the Breeze style and the KDE platform theme) on the desktop's Wayland session, with its data on a tmpfs, so nothing outlives the run and the installed Flatpak's data is untouched. With `--shots=` it renders the window offscreen into PNG files under `tmp/shots` instead, for a review of the look. It is not the Flatpak: the container has its own PID namespace, a private session bus and no portals.
 
@@ -97,13 +98,14 @@ CI runs the same script, and a new check goes there.
 | gates | Python tests | `unittest` discovery in `scripts/`, `tests/` and `tests/tooling/` |
 | gates | REUSE | `reuse lint`: every file has a copyright and a license, and every license used has its text in `LICENSES/` |
 | gates | Static lint | ShellCheck, actionlint and zizmor (offline), at the versions the image pins |
-| gates | Flatpak pins | The pinned runtime, SDK and rust-stable extension of `build/flatpak/runtime-pins.conf` agree with the manifest |
+| gates | Flatpak pins | The pinned runtime and SDK of `build/flatpak/runtime-pins.conf` agree with the manifest, and the Rust archives of the manifest (both architectures, all from one dist date) are the release that `rust-toolchain.toml` names |
 | build | Clippy | `cargo clippy --locked --all-targets --all-features -- -D warnings` |
-| build | Rust tests | `cargo test --locked --all-features` |
+| build | Rust tests | `cargo test --locked --all-features`, among them the helper's spike commands against a fake systemd on a private bus (`dbus-daemon` is in the image) |
+| build | Crate licenses | `python3 build/crate_licenses.py --check` after `cargo fetch --locked`: `third_party/crate-licenses.txt`, the notices of the linked crates that every build installs, matches `Cargo.lock`. After a change of `Cargo.lock`, including Dependabot's, run `build/build-env.sh sh -c 'cargo fetch --locked && python3 build/crate_licenses.py'` and commit the file |
 | build | Build and tests | CMake and Ninja with `BUILD_TESTING=ON` in the checkout's build tree, then ctest with fewer jobs than cores |
 | build | qmllint | Every `src/qml/*.qml` must be registered in `CMakeLists.txt`, then the `kensa_ui_qmllint` target; `src/.qmllint.ini` makes any warning fail it |
 
-CI (`.github/workflows/ci.yml`) runs the two phases as the `gates` and `check` jobs side by side in the build image, and the `flatpak` job on both architectures ([Flatpak](#flatpak)). The `changes` job skips what a pull request cannot affect (a change of prose alone runs only `gates`, which checks its links), and the final `required` job is green only when every job that had to run passed, so it is the one check to require. CI sets `KENSA_TEST_TIMEOUT_SCALE=3` ([UI tests](#ui-tests)).
+CI (`.github/workflows/ci.yml`) runs the two phases as the `gates` and `check` jobs side by side in the build image, and the `flatpak` job on both architectures ([Flatpak](#flatpak)). A `deny` job runs `cargo deny check` (advisories, licenses, bans and sources of `deny.toml`, over the gnu and musl targets of both architectures) on code changes and every Monday on `main`, with `cargo-deny` downloaded at its pinned version and checked by SHA-256 (`DENY_VERSION` and `DENY_SHA256` in `ci.yml`: the release's own `.sha256` file), so a new version needs no image change; a weekly run starts only this job. The `changes` job skips what a pull request cannot affect (a change of prose alone runs only `gates`, which checks its links), and the final `required` job is green only when every job that had to run passed, so it is the one check to require. CI sets `KENSA_TEST_TIMEOUT_SCALE=3` ([UI tests](#ui-tests)).
 
 cppcheck runs once with `--enable=style`, which also covers the warning, performance and portability findings. A false positive gets an inline `// cppcheck-suppress <id> ; <reason>` on the line before it. Only these ids are switched off, for the whole tree or for `tests/`, because their findings are almost always false positives or a matter of taste; a new one goes in this table and in `build/check.sh`, and `test_repo_consistency` checks that the two match:
 
@@ -161,20 +163,22 @@ build/flatpak/test-flatpak.sh "dist/Kensa-$(uname -m).flatpak"
 build/flatpak/lint-flatpak.sh       # Flathub's linter on the metainfo and dist/flatpak-repo
 ```
 
-The scripts run flatpak-builder and flatpak in throw-away containers of the Flatpak image (`build/flatpak/Containerfile`) and refuse anything but rootless podman. The runtimes and the builder's state live in podman volumes named after `kensa-flatpak`, so nothing is installed on the host. The build compiles a copy of the files that git tracks or would track (`git ls-files --cached --others --exclude-standard`), so ignored folders and the ones `.git/info/exclude` names are never copied into the build. The build installs `org.kde.Sdk//6.11`, `org.kde.Platform//6.11` and `org.freedesktop.Sdk.Extension.rust-stable//25.08` at the commits that `build/flatpak/runtime-pins.conf` records for the host's architecture.
+The scripts run flatpak-builder and flatpak in throw-away containers of the Flatpak image (`build/flatpak/Containerfile`) and refuse anything but rootless podman. The runtimes and the builder's state live in podman volumes named after `kensa-flatpak`, so nothing is installed on the host. The build compiles a copy of the files that git tracks or would track (`git ls-files --cached --others --exclude-standard`), so ignored folders and the ones `.git/info/exclude` names are never copied into the build. The build installs `org.kde.Sdk//6.11` and `org.kde.Platform//6.11` at the commits that `build/flatpak/runtime-pins.conf` records for the host's architecture, and generates `build/flatpak/cargo-sources.json` (git-ignored) from `Cargo.lock` with a pinned `flatpak-cargo-generator.py`, so the helper's crates come in as sources and the build stays offline; the generator needs `python3-aiohttp` and the pinned `tomlkit` wheel of the Flatpak image.
 
 The manifest, `build/flatpak/io.github.the_beper.kensa.yml`, has two modules:
 
 | Module | Build |
 | --- | --- |
-| `kensa-helper` | Cargo, offline, for `<arch>-unknown-linux-musl` with the `helper` profile, against the musl `rust-std` archive of the extension's rustc, an extra source pinned by SHA-256 for each architecture; linked with 64 KiB page alignment on aarch64 and installed as `/app/libexec/kensa-helper` |
+| `kensa-helper` | Cargo, offline, for `<arch>-unknown-linux-musl` with the `helper` profile, with the toolchain installed from the official Rust archives (rustc, cargo, and the gnu and musl `rust-std` of the build architecture), sources pinned by SHA-256; linked with 64 KiB page alignment on aarch64 and installed as `/app/libexec/kensa-helper` |
 | `kensa` | CMake and Ninja, without the tests |
 
-The `rust-std` archive must be built for exactly the rustc of the pinned extension, or the build fails with E0514. A Rust update therefore moves together the extension's pins, the archive URLs and checksums in the manifest, `rust-toolchain.toml` and the toolchain of the build image.
+The Flatpak SDK needs no Rust extension: `rust-toolchain.toml` names the release, and the archives of the manifest, the `RUST_TOOLCHAIN` of `build/Containerfile` and the toolchain file move together with `build/build-env.sh python3 build/release/bump_rust.py <version>`, which takes the URLs and checksums from the channel manifest of `static.rust-lang.org` and writes nothing the gate of `verify_runtime_pins.py` would refuse. The change of the Containerfile is an image change, so it follows the two-commit rule below.
+
+The fallback if the archives ever become a burden is the same helper for the gnu target with a static glibc, which `build/flatpak/gnu-static-fallback.sh` builds in the KDE SDK (an empty `libm.a`, `-Wl,--fatal-warnings`) and runs in `fedora:45`, `debian:stable-slim`, `ubuntu:22.04` and `alpine:latest`; it is not used by the Flatpak.
 
 The manifest grants only `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc` and `--device=dri`, each with a comment that says why. `build/release/verify_flatpak_permissions.py` holds the allowlist the smoke test compares the installed grants with; a new grant changes the manifest, the allowlist and [SECURITY.md](SECURITY.md#sandbox-grants) in the same change.
 
-`test-flatpak.sh` installs the bundle in a throw-away container and checks the version, the exact grants, the icons at every installed size, the start-up offscreen, that a second launch hands over to the first, and the app's data folder. It checks that the helper at `/app/libexec/kensa-helper` is static (no `INTERP` and no `NEEDED` entry) and, on aarch64, aligned to 64 KiB, and runs its `self-test` in the sandbox through `flatpak run --command=`. A real Plasma session is still needed for the look and for anything that involves the desktop.
+`test-flatpak.sh` installs the bundle in a throw-away container and checks the version, the exact grants, the icons at every installed size, the start-up offscreen, that a second launch hands over to the first, and the app's data folder. It checks the license files of `build/license-files.txt` and that the helper at `/app/libexec/kensa-helper` is static (no `INTERP` and no `NEEDED` entry) and, on aarch64, aligned to 64 KiB, and runs its `self-test` in the sandbox through `flatpak run --command=`. A real Plasma session is still needed for the look and for anything that involves the desktop.
 
 `lint-flatpak.sh` runs Flathub's `flatpak-builder-lint`, pinned by digest, on the metainfo and on the repository the build exported. Any error fails it, and so does any warning it does not accept. It accepts two findings: `metainfo-missing-screenshots`, because the metainfo gets screenshots only once there are pages worth showing, and `appstream-screenshots-not-mirrored-in-ostree`, because only Flathub's own build mirrors screenshots into the repository. The check that the app id's GitHub URL answers needs the network and the public repository.
 
