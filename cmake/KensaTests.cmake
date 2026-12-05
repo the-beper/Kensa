@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Kensa contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 function(kensa_add_test name)
-    cmake_parse_arguments(PARSE_ARGV 1 arg "SOURCE_DIR;DBUS;OFFSCREEN;I18N" "" "LIBS;INCLUDES")
+    cmake_parse_arguments(PARSE_ARGV 1 arg "SOURCE_DIR;DBUS;OFFSCREEN;I18N;BENCH" "" "LIBS;INCLUDES")
     if(arg_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "kensa_add_test(${name}): unknown arguments ${arg_UNPARSED_ARGUMENTS}")
     endif()
@@ -20,6 +20,9 @@ function(kensa_add_test name)
         add_test(NAME ${name} COMMAND dbus-run-session -- $<TARGET_FILE:test_${name}>)
     else()
         add_test(NAME ${name} COMMAND test_${name})
+    endif()
+    if(arg_BENCH)
+        set_tests_properties(${name} PROPERTIES LABELS bench)
     endif()
     if(arg_OFFSCREEN)
         set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

@@ -22,27 +22,40 @@ jobs:
     permissions:
       contents: read
       packages: write
-    # Each kensa-flatpak leg sets only the output of its own arch, and an output a leg leaves empty does not replace the other's: flatpak-index joins the two
+    # Each leg sets only the output of its own image and arch, and an output a leg leaves empty does not replace the others': the index job joins the two arches of each image
     outputs:
-      flatpak_amd64: ${{ steps.leg.outputs.amd64 }}
-      flatpak_arm64: ${{ steps.leg.outputs.arm64 }}
+      build_amd64: ${{ steps.leg.outputs.build_amd64 }}
+      build_arm64: ${{ steps.leg.outputs.build_arm64 }}
+      flatpak_amd64: ${{ steps.leg.outputs.flatpak_amd64 }}
+      flatpak_arm64: ${{ steps.leg.outputs.flatpak_arm64 }}
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Both images are built natively on each arch, under a tag of their own: the index job pushes the index of the two as fedora45
           - image: kensa-build
+            key: build
             file: build/Containerfile
             context: build
-            tag: fedora45
+            tag: fedora45-amd64
             runner: ubuntu-24.04
-          # kensa-flatpak is built natively on each arch, under a tag of its own: flatpak-index pushes the index of the two
+            arch: amd64
+          - image: kensa-build
+            key: build
+            file: build/Containerfile
+            context: build
+            tag: fedora45-arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
           - image: kensa-flatpak
+            key: flatpak
             file: build/flatpak/Containerfile
             context: build/flatpak
             tag: fedora45-amd64
             runner: ubuntu-24.04
             arch: amd64
           - image: kensa-flatpak
+            key: flatpak
             file: build/flatpak/Containerfile
             context: build/flatpak
             tag: fedora45-arm64
@@ -70,7 +83,7 @@ jobs:
           push: ${{ github.ref == 'refs/heads/main' }}
           tags: ghcr.io/the-beper/${{ matrix.image }}:${{ matrix.tag }}
 
-      # After reviewing this run, pin the digests in a reviewed commit: the 64 hex digits of the kensa-flatpak:fedora45 index that flatpak-index writes (not those of the image of one arch) go in flatpak_image_sha256 in build/flatpak/runtime-pins.conf, which the flatpak job of ci.yml pulls through build/release/pull-pinned-image.sh, and the whole kensa-build:fedora45 digest goes in the container image of the check and gates jobs of ci.yml
+      # After reviewing this run, pin the digests in a reviewed commit: the 64 hex digits of the kensa-flatpak:fedora45 index that the index job writes (not those of the image of one arch) go in flatpak_image_sha256 in build/flatpak/runtime-pins.conf, which the flatpak job of ci.yml pulls through build/release/pull-pinned-image.sh, and the whole kensa-build:fedora45 index digest, which the index job writes too, goes in the container image of the check and gates jobs of ci.yml
       - name: Digest
         if: github.ref == 'refs/heads/main'
         env:
@@ -79,25 +92,34 @@ jobs:
         run: echo "$IMAGE@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
 
       - id: leg
-        if: github.ref == 'refs/heads/main' && matrix.image == 'kensa-flatpak'
+        if: github.ref == 'refs/heads/main'
         env:
+          KEY: ${{ matrix.key }}
           ARCH: ${{ matrix.arch }}
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: echo "$ARCH=$DIGEST" >> "$GITHUB_OUTPUT"
+        run: echo "${KEY}_$ARCH=$DIGEST" >> "$GITHUB_OUTPUT"
 
-  # One digest for both arches: podman pulls the image of its host's arch from the index, so runtime-pins.conf keeps one flatpak_image_sha256. imagetools only writes manifests to the registry: no emulation, and Buildx is on the runner image
-  flatpak-index:
+  # One digest for both arches: podman pulls the image of its host's arch from the index, so runtime-pins.conf keeps one flatpak_image_sha256, and the digest of kensa-build serves a runner of either arch. imagetools only writes manifests to the registry: no emulation, and Buildx is on the runner image
+  index:
     needs: build
-    # Also when the kensa-build image failed: the step refuses a missing kensa-flatpak leg itself
+    # Also when a leg failed: the step refuses a missing leg itself
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
-      group: images-${{ github.ref }}-flatpak-index
+      group: images-${{ github.ref }}-${{ matrix.image }}-index
       cancel-in-progress: false
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: kensa-build
+            key: build
+          - image: kensa-flatpak
+            key: flatpak
     steps:
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -105,15 +127,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Join the kensa-flatpak images in one index
+      - name: Join the images of the two arches in one index
         env:
-          IMAGE: ghcr.io/the-beper/kensa-flatpak
+          IMAGE: ghcr.io/the-beper/${{ matrix.image }}
           TAG: fedora45
-          AMD64: ${{ needs.build.outputs.flatpak_amd64 }}
-          ARM64: ${{ needs.build.outputs.flatpak_arm64 }}
+          AMD64: ${{ needs.build.outputs[format('{0}_amd64', matrix.key)] }}
+          ARM64: ${{ needs.build.outputs[format('{0}_arm64', matrix.key)] }}
         run: |
           for digest in "$AMD64" "$ARM64"; do
-            [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "a kensa-flatpak leg pushed no image: '$digest'" >&2; exit 1; }
+            [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "a leg of $IMAGE pushed no image: '$digest'" >&2; exit 1; }
           done
           docker buildx imagetools create --tag "$IMAGE:$TAG" "$IMAGE@$AMD64" "$IMAGE@$ARM64"
           index=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{json .Manifest}}')

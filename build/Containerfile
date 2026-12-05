@@ -15,39 +15,54 @@ RUN dnf install -y --setopt=install_weak_deps=False \
         kf6-qqc2-desktop-style \
     && dnf clean all
 
-# The linters of build/check.sh gates, each unpacked only after its SHA-256 matched
+# The linters of build/check.sh gates, each unpacked only after its SHA-256 matched; one checksum per arch, since the image is built natively on x86_64 and aarch64
 ARG SHELLCHECK_VERSION=0.11.0
-ARG SHELLCHECK_SHA256=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+ARG SHELLCHECK_SHA256_X86_64=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+ARG SHELLCHECK_SHA256_AARCH64=12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
 ARG ACTIONLINT_VERSION=1.7.12
-ARG ACTIONLINT_SHA256=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+ARG ACTIONLINT_SHA256_X86_64=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+ARG ACTIONLINT_SHA256_AARCH64=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
 ARG ZIZMOR_VERSION=1.31.1
-ARG ZIZMOR_SHA256=d185f726bdaf92df78273217dfdd24ebcd6b0ef48cf3ce776ff5762b6e138c99
+ARG ZIZMOR_SHA256_X86_64=d185f726bdaf92df78273217dfdd24ebcd6b0ef48cf3ce776ff5762b6e138c99
+ARG ZIZMOR_SHA256_AARCH64=37eebbd5762a44f262d94875431b14a6d2402991e90a685113ea97b8b41be833
 RUN set -eu; \
-    [ "$(uname -m)" = x86_64 ] || { echo "the linters and rustup-init are pinned for x86_64 only" >&2; exit 1; }; \
+    machine=$(uname -m); \
+    case $machine in \
+        x86_64) go_arch=amd64; shellcheck_sha=$SHELLCHECK_SHA256_X86_64; actionlint_sha=$ACTIONLINT_SHA256_X86_64; zizmor_sha=$ZIZMOR_SHA256_X86_64 ;; \
+        aarch64) go_arch=arm64; shellcheck_sha=$SHELLCHECK_SHA256_AARCH64; actionlint_sha=$ACTIONLINT_SHA256_AARCH64; zizmor_sha=$ZIZMOR_SHA256_AARCH64 ;; \
+        *) echo "the linters and rustup-init are pinned for x86_64 and aarch64 only" >&2; exit 1 ;; \
+    esac; \
     dir=$(mktemp -d); \
-    curl -fsSL --retry 3 -o "$dir/shellcheck.tar.xz" "https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.xz"; \
-    echo "$SHELLCHECK_SHA256  $dir/shellcheck.tar.xz" | sha256sum -c -; \
+    curl -fsSL --retry 3 -o "$dir/shellcheck.tar.xz" "https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/shellcheck-v$SHELLCHECK_VERSION.linux.$machine.tar.xz"; \
+    echo "$shellcheck_sha  $dir/shellcheck.tar.xz" | sha256sum -c -; \
     tar -xJf "$dir/shellcheck.tar.xz" -C /usr/local/bin --strip-components=1 "shellcheck-v$SHELLCHECK_VERSION/shellcheck"; \
-    curl -fsSL --retry 3 -o "$dir/actionlint.tar.gz" "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"; \
-    echo "$ACTIONLINT_SHA256  $dir/actionlint.tar.gz" | sha256sum -c -; \
+    curl -fsSL --retry 3 -o "$dir/actionlint.tar.gz" "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_$go_arch.tar.gz"; \
+    echo "$actionlint_sha  $dir/actionlint.tar.gz" | sha256sum -c -; \
     tar -xzf "$dir/actionlint.tar.gz" -C /usr/local/bin actionlint; \
-    curl -fsSL --retry 3 -o "$dir/zizmor.tar.gz" "https://github.com/zizmorcore/zizmor/releases/download/v$ZIZMOR_VERSION/zizmor-x86_64-unknown-linux-gnu.tar.gz"; \
-    echo "$ZIZMOR_SHA256  $dir/zizmor.tar.gz" | sha256sum -c -; \
+    curl -fsSL --retry 3 -o "$dir/zizmor.tar.gz" "https://github.com/zizmorcore/zizmor/releases/download/v$ZIZMOR_VERSION/zizmor-$machine-unknown-linux-gnu.tar.gz"; \
+    echo "$zizmor_sha  $dir/zizmor.tar.gz" | sha256sum -c -; \
     tar -xzf "$dir/zizmor.tar.gz" -C /usr/local/bin zizmor; \
     rm -rf "$dir"; \
     shellcheck --version; actionlint -version; zizmor --version
 
-# The toolchain rust-toolchain.toml names, which tests/test_repo_consistency.py keeps equal to the three RUST_ values; RUSTUP_SHA256 is the .sha256 that static.rust-lang.org publishes next to rustup-init
+# The toolchain rust-toolchain.toml names, which tests/test_repo_consistency.py keeps equal to the three RUST_ values; the RUSTUP_SHA256_ values are the .sha256 that static.rust-lang.org publishes next to the rustup-init of each arch
 ARG RUSTUP_VERSION=1.29.3
-ARG RUSTUP_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+ARG RUSTUP_SHA256_X86_64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+ARG RUSTUP_SHA256_AARCH64=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
 ARG RUST_TOOLCHAIN=1.98.1
 ARG RUST_COMPONENTS=clippy,rustfmt
 ARG RUST_TARGETS=x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
 ENV RUSTUP_HOME=/opt/rust/rustup PATH=/opt/rust/cargo/bin:$PATH
 RUN set -eu; \
+    machine=$(uname -m); \
+    case $machine in \
+        x86_64) rustup_sha=$RUSTUP_SHA256_X86_64 ;; \
+        aarch64) rustup_sha=$RUSTUP_SHA256_AARCH64 ;; \
+        *) echo "rustup-init is pinned for x86_64 and aarch64 only" >&2; exit 1 ;; \
+    esac; \
     dir=$(mktemp -d); \
-    curl -fsSL --retry 3 -o "$dir/rustup-init" "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"; \
-    echo "$RUSTUP_SHA256  $dir/rustup-init" | sha256sum -c -; \
+    curl -fsSL --retry 3 -o "$dir/rustup-init" "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$machine-unknown-linux-gnu/rustup-init"; \
+    echo "$rustup_sha  $dir/rustup-init" | sha256sum -c -; \
     chmod +x "$dir/rustup-init"; \
     export CARGO_HOME=/opt/rust/cargo; \
     "$dir/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$RUST_TOOLCHAIN" -c "$RUST_COMPONENTS" -t "$RUST_TARGETS"; \

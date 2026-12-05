@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Bench
+
+# Started by hand: the numbers of the helper's timed self-test and of the C++ benchmarks (the tests that kensa_add_test registers with BENCH) on the aarch64 runner, kept as an artifact
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    # Bash with pipefail, so that a failing command before a tee fails the step
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+      packages: read
+    container:
+      # TODO: pin the digest of the kensa-build index once an Images run on main has published the arm64 image; the tag is what the first run of this workflow can name
+      image: ghcr.io/the-beper/kensa-build:fedora45-arm64
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    env:
+      KENSA_TEST_TIMEOUT_SCALE: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Machine
+        run: |
+          mkdir bench
+          { uname -a; nproc; grep -E '^(model name|Model|CPU part|Features|BogoMIPS)' /proc/cpuinfo | sort -u; } | tee bench/machine.txt
+
+      # The same profile and target as the Flatpak build, so that the numbers are those of the shipped binary
+      - name: Helper self-test
+        run: |
+          target=$(uname -m)-unknown-linux-musl
+          cargo build --locked --profile helper --target "$target" -p kensa-helper
+          "target/$target/helper/kensa-helper" self-test | tee bench/helper-self-test.txt
+
+      # KENSA_BENCH_FULL runs the QBENCHMARK functions and KENSA_BENCH_ENFORCE the 2 ms criterion, which a failing run reports as a failed step
+      - name: C++ benchmarks
+        env:
+          KENSA_BENCH_FULL: "1"
+          KENSA_BENCH_ENFORCE: "1"
+        run: |
+          cmake -S . -B /buildtmp/bench -G Ninja -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build /buildtmp/bench
+          ctest --test-dir /buildtmp/bench -L bench --no-tests=error --output-on-failure --verbose | tee bench/cpp-benchmarks.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-aarch64
+          path: bench
+          if-no-files-found: error
+          retention-days: 30

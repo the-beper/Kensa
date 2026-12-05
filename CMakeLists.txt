@@ -170,7 +170,7 @@ if(BUILD_TESTING)
 
     # The protocol: golden frames from protocol/golden, and the decode-plus-diff benchmark
     kensa_add_test(protocol SOURCE_DIR LIBS kensa_protocol Qt6::Test)
-    kensa_add_test(protocol_bench SOURCE_DIR LIBS kensa_protocol Qt6::Test)
+    kensa_add_test(protocol_bench SOURCE_DIR BENCH LIBS kensa_protocol Qt6::Test)
 
     add_test(NAME shell_smoke
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/shell_smoke.py $<TARGET_FILE:kensa>)
