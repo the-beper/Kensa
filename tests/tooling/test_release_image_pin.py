@@ -339,6 +339,9 @@ class WorkflowImagePinTest(unittest.TestCase):
                 self.assertIn("password: ${{ github.token }}", jobs[name])
         self.assertEqual(images["check"], images["gates"])
         self.assertEqual(images["check"], images["deny"])
+        # The manual bench workflow runs in the same index, on the arm64 runner
+        bench = re.findall(r"(?m)^      image: (\S+)$", (WORKFLOWS / "bench.yml").read_text(encoding="utf-8"))
+        self.assertEqual(bench, [images["check"]] if PINNED else bench)
 
     def test_the_jobs_wait_for_the_images_job_only_until_the_images_are_pinned(self) -> None:
         jobs = split_jobs(CI)

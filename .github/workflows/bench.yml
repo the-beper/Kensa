@@ -20,8 +20,8 @@ jobs:
       contents: read
       packages: read
     container:
-      # TODO: pin the digest of the kensa-build index once an Images run on main has published the arm64 image; the tag is what the first run of this workflow can name
-      image: ghcr.io/the-beper/kensa-build:fedora45-arm64
+      # The kensa-build index of ci.yml's check, gates and deny (the runner pulls its arm64 image from it), bumped with them
+      image: ghcr.io/the-beper/kensa-build@sha256:125f480583e38c646dcf040f7e0eb33d8640945efad30ae4f87bf3d0d6454c00
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
