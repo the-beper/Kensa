@@ -3,6 +3,7 @@
 #include "core/AppTreeModel.h"
 
 #include <algorithm>
+#include <set>
 
 namespace {
 // The columns and roles a changed value touches
@@ -253,16 +254,30 @@ void AppTreeModel::updateSums()
 void AppTreeModel::apply(const ProcessUpdate &update)
 {
     const int before = m_processes;
-    // Removals. An app that loses all its processes goes as one row of its group
-    if (!update.removed.empty()) {
+    // Slots to remove: the ones the update lists, and the ones it inserts a process into while they are still in the tree
+    std::vector<quint32> removed = update.removed;
+    std::set<QString> receiving;
+    for (const ProcessUpdate::Inserted &item : update.inserted) {
+        const quint32 slot = item.process.slot;
+        if (slot < m_nodeBySlot.size() && m_nodeBySlot[slot])
+            removed.push_back(slot);
+        if (item.process.group == ProcessGroup::Apps)
+            receiving.insert(item.process.app);
+    }
+    std::sort(removed.begin(), removed.end());
+    removed.erase(std::unique(removed.begin(), removed.end()), removed.end());
+
+    // Removals. An app that loses all its processes goes as one row of its group, unless the update gives it new ones
+    if (!removed.empty()) {
         std::unordered_map<Node *, std::vector<Node *>> byParent;
-        for (const quint32 slot : update.removed) {
+        for (const quint32 slot : removed) {
             if (Node *node = slot < m_nodeBySlot.size() ? m_nodeBySlot[slot] : nullptr)
                 byParent[node->parent].push_back(node);
         }
         std::vector<Node *> emptied;
         for (const auto &[parent, nodes] : byParent) {
-            if (parent->kind == AppRow && nodes.size() == parent->children.size())
+            if (parent->kind == AppRow && nodes.size() == parent->children.size()
+                && !receiving.contains(parent->name))
                 emptied.push_back(parent);
         }
         for (Node *app : emptied) {
@@ -298,10 +313,10 @@ void AppTreeModel::apply(const ProcessUpdate &update)
         };
         for (const ProcessUpdate::Inserted &item : update.inserted) {
             const NewProcess &process = item.process;
+            if (process.slot >= ProcessStore::MaxSlots)
+                continue;
             if (process.slot >= m_nodeBySlot.size())
                 m_nodeBySlot.resize(process.slot + 1, nullptr);
-            // A slot that comes back without a removal in between would be a protocol error
-            Q_ASSERT(!m_nodeBySlot[process.slot]);
             auto node = std::make_unique<Node>();
             node->kind = ProcessRow;
             node->group = process.group;

@@ -7,20 +7,26 @@
 ProcessUpdate ProcessStore::apply(const ProcessSample &sample)
 {
     ProcessUpdate update;
-    for (const quint32 slot : sample.gone) {
-        if (!isLive(slot))
-            continue;
+    const auto remove = [&](quint32 slot) {
         m_rows[slot].live = false;
         --m_live;
         update.removed.push_back(slot);
+    };
+    for (const quint32 slot : sample.gone) {
+        if (isLive(slot))
+            remove(slot);
     }
 
     for (const NewProcess &process : sample.added) {
+        if (process.slot >= MaxSlots)
+            continue;
         if (process.slot >= m_rows.size())
             m_rows.resize(process.slot + 1);
         Row &row = m_rows[process.slot];
-        if (!row.live)
-            ++m_live;
+        // A slot that is still live is taken by another process: the old one goes first
+        if (row.live)
+            remove(process.slot);
+        ++m_live;
         row.live = true;
         row.process = process;
         row.values =

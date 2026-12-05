@@ -82,6 +82,7 @@ class HistoryNode : public QSGNode {
                 HistoryGeometry::writeVertices(
                     params, series, samples + static_cast<qsizetype>(series) * params.points,
                     vertices + i * m_vertices);
+            geometry->markVertexDataDirty();
             node->markDirty(QSGNode::DirtyGeometry);
         }
         m_stats->lastRebuildNanoseconds = timer.nsecsElapsed();

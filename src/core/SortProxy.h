@@ -4,7 +4,6 @@
 
 #include <QAbstractProxyModel>
 #include <QPersistentModelIndex>
-#include <QtQml/qqmlregistration.h>
 
 #include <unordered_map>
 #include <vector>
@@ -13,7 +12,6 @@
 // The source gives each row a unique internal id, and its DisplayRole in the sort column is the sort key: a string or a number
 class SortProxy : public QAbstractProxyModel {
     Q_OBJECT
-    QML_ELEMENT
     Q_PROPERTY(int sortColumn READ sortColumn WRITE setSortColumn NOTIFY sortChanged)
     Q_PROPERTY(Qt::SortOrder sortOrder READ sortOrder WRITE setSortOrder NOTIFY sortChanged)
     Q_PROPERTY(bool hold READ hold WRITE setHold NOTIFY holdChanged)

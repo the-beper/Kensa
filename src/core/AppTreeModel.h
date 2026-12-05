@@ -6,7 +6,6 @@
 
 #include <QAbstractItemModel>
 #include <QHash>
-#include <QtQml/qqmlregistration.h>
 
 #include <memory>
 #include <unordered_map>
@@ -15,7 +14,6 @@
 // The tree of the Processes page for a QML TreeView: three group rows (Apps, Background processes, System processes), under Apps one row per app, under every app and group the processes. The rows carry their slot as identity, so persistent indexes, selection and expansion survive every update, and an update inserts or removes runs of rows and emits dataChanged for runs of changed rows, never a reset
 class AppTreeModel : public QAbstractItemModel {
     Q_OBJECT
-    QML_ELEMENT
     Q_PROPERTY(int processCount READ processCount NOTIFY processCountChanged)
 
   public:

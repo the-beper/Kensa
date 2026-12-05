@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The process store, the tree model and the sort proxy on scripted and random samples: the invariants of the tree under churn, that the proxy emits layoutChanged only when an order changed and holds the order on request, and the time of apply plus sort
 #include "core/AppTreeModel.h"
-#include "core/FakeHelper.h"
+#include "core/FakeProcessSource.h"
 #include "core/ProcessStore.h"
 #include "core/SortProxy.h"
 
@@ -143,6 +143,16 @@ bool sortedEverywhere(const SortProxy &proxy, const QModelIndex &parent = {})
                : std::is_sorted(keys.begin(), keys.end());
 }
 
+// Opens every parent that has children, as a view that shows the whole tree does; a leaf has no children to ask for
+void openParents(const SortProxy &proxy, const QModelIndex &parent = {})
+{
+    for (int row = 0; row < proxy.rowCount(parent); ++row) {
+        const QModelIndex child = proxy.index(row, 0, parent);
+        if (proxy.hasChildren(child))
+            openParents(proxy, child);
+    }
+}
+
 // Times the store, the model and the sort of `ticks` consecutive samples, in microseconds
 struct Timings {
     double median = 0;
@@ -159,13 +169,8 @@ Timings timeTicks(int processes, int ticks, bool allValuesChange)
     proxy.setSourceModel(&model);
     proxy.setKeepTopLevel(true);
     proxy.sortBy(AppTreeModel::CpuColumn, Qt::DescendingOrder);
-    // Every parent is open, as a view that shows the whole tree would have it
-    std::function<void(const QModelIndex &)> open = [&](const QModelIndex &parent) {
-        for (int row = 0; row < proxy.rowCount(parent); ++row)
-            open(proxy.index(row, 0, parent));
-    };
     model.apply(store.apply(source.next()));
-    open({});
+    openParents(proxy);
     proxy.resort();
 
     std::vector<ProcessSample> samples;
@@ -194,17 +199,20 @@ Timings timeTicks(int processes, int ticks, bool allValuesChange)
 }
 } // namespace
 
-// Ticks of a timing run: an unoptimized build is too slow for the number that makes a stable median
-#ifdef __OPTIMIZE__
-constexpr int kTicks = 120;
-#else
-constexpr int kTicks = 30;
-#endif
+// Ticks of a timing run: KENSA_BENCH_ROUNDS, or few, since a build that is not optimized is slow
+int benchRounds()
+{
+    const int rounds = qEnvironmentVariableIntValue("KENSA_BENCH_ROUNDS");
+    return rounds > 0 ? rounds : 30;
+}
 
 class TestModels : public QObject {
     Q_OBJECT
 
   private Q_SLOTS:
+    // Any Qt warning fails the test function
+    void init() { QTest::failOnWarning(); }
+
     void theStoreReportsWhatASampleChanged()
     {
         ProcessStore store;
@@ -285,27 +293,41 @@ class TestModels : public QObject {
         ProcessStore store;
         AppTreeModel model;
         model.apply(store.apply(source.next()));
-        // Pick the slots that live to the end, and note their rows before and after
-        QList<std::pair<quint32, QPersistentModelIndex>> kept;
-        for (quint32 slot = 0; slot < store.slotCount() && kept.size() < 40; slot += 7) {
+        struct Kept {
+            quint32 slot = 0;
+            qint32 pid = 0;
+            QPersistentModelIndex index;
+        };
+        QList<Kept> kept;
+        for (quint32 slot = 0; slot < store.slotCount() && kept.size() < 60; slot += 5) {
             if (store.isLive(slot))
-                kept.append({slot, QPersistentModelIndex(model.indexOfSlot(slot))});
+                kept.append({slot, store.process(slot).pid,
+                             QPersistentModelIndex(model.indexOfSlot(slot))});
         }
         QVERIFY(!kept.isEmpty());
+        int died = 0;
         for (int tick = 0; tick < 60; ++tick) {
             model.apply(store.apply(source.next()));
-            for (const auto &[slot, persistent] : kept) {
-                if (store.isLive(slot)
-                    && store.process(slot).pid
-                           == model.data(QModelIndex(persistent), AppTreeModel::PidRole).toInt())
-                    continue;
-                // The slot died or was taken by another process: the persistent index must have gone with the row
-                QVERIFY2(!persistent.isValid() || !store.isLive(slot)
-                             || model.data(QModelIndex(persistent), AppTreeModel::PidRole).toInt()
-                                    == store.process(slot).pid,
-                         "a persistent index points at the wrong process");
+            for (const Kept &item : kept) {
+                const bool alive =
+                    store.isLive(item.slot) && store.process(item.slot).pid == item.pid;
+                // While the process lives, its persistent index is valid and shows it
+                if (alive) {
+                    QVERIFY2(item.index.isValid(), "the persistent index of a live process went");
+                    QCOMPARE(model.data(QModelIndex(item.index), AppTreeModel::PidRole).toInt(),
+                             item.pid);
+                } else {
+                    // When it is gone, so is its index
+                    QVERIFY2(!item.index.isValid(),
+                             "the persistent index of a dead process stayed");
+                }
             }
+            died = 0;
+            for (const Kept &item : kept)
+                died += item.index.isValid() ? 0 : 1;
         }
+        // The run had deaths to check
+        QVERIFY(died > 0);
     }
 
     void theTreeStaysConsistentUnderChurn_data()
@@ -349,12 +371,7 @@ class TestModels : public QObject {
         proxy.sortBy(AppTreeModel::CpuColumn, Qt::DescendingOrder);
         for (int tick = 0; tick < 20; ++tick) {
             model.apply(store.apply(source.next()));
-            // Open every parent, as a view of the whole tree would
-            for (int g = 0; g < proxy.rowCount(); ++g) {
-                const QModelIndex group = proxy.index(g, 0);
-                for (int r = 0; r < proxy.rowCount(group); ++r)
-                    proxy.rowCount(proxy.index(r, 0, group));
-            }
+            openParents(proxy);
             proxy.resort();
             QVERIFY2(sortedEverywhere(proxy), qPrintable(QStringLiteral("tick %1").arg(tick)));
         }
@@ -422,15 +439,8 @@ class TestModels : public QObject {
         QAbstractItemModelTester tester(&proxy,
                                         QAbstractItemModelTester::FailureReportingMode::QtTest);
         proxy.sortBy(AppTreeModel::CpuColumn, Qt::DescendingOrder);
-        const auto open = [&proxy] {
-            for (int g = 0; g < proxy.rowCount(); ++g) {
-                const QModelIndex group = proxy.index(g, 0);
-                for (int r = 0; r < proxy.rowCount(group); ++r)
-                    proxy.rowCount(proxy.index(r, 0, group));
-            }
-        };
         model.apply(store.apply(source.next()));
-        open();
+        openParents(proxy);
         proxy.resort();
         const QModelIndex background = proxy.index(1, 0);
         const QList<int> before = pidsBelow(proxy, background);
@@ -439,7 +449,7 @@ class TestModels : public QObject {
         QSignalSpy layout(&proxy, &QAbstractItemModel::layoutChanged);
         for (int tick = 0; tick < 15; ++tick) {
             model.apply(store.apply(source.next()));
-            open();
+            openParents(proxy);
             proxy.resort();
             QCoreApplication::processEvents();
         }
@@ -466,6 +476,93 @@ class TestModels : public QObject {
         QVERIFY(layout.count() >= 1);
     }
 
+    void proxyPersistentIndexesSurviveRemovalAndInsertionWithHoldOn()
+    {
+        FakeProcessSource source(200, 11);
+        ProcessStore store;
+        AppTreeModel model;
+        SortProxy proxy;
+        proxy.setSourceModel(&model);
+        proxy.setKeepTopLevel(true);
+        proxy.sortBy(AppTreeModel::CpuColumn, Qt::DescendingOrder);
+        model.apply(store.apply(source.next()));
+        openParents(proxy);
+        proxy.resort();
+        proxy.setHold(true);
+        struct Kept {
+            quint32 slot = 0;
+            qint32 pid = 0;
+            QPersistentModelIndex index;
+        };
+        QList<Kept> kept;
+        for (quint32 slot = 0; slot < store.slotCount(); slot += 3) {
+            if (store.isLive(slot))
+                kept.append({slot, store.process(slot).pid,
+                             QPersistentModelIndex(proxy.mapFromSource(model.indexOfSlot(slot)))});
+        }
+        QVERIFY(kept.size() > 20);
+        for (int tick = 0; tick < 40; ++tick) {
+            model.apply(store.apply(source.next()));
+            openParents(proxy);
+            proxy.resort();
+            for (const Kept &item : kept) {
+                const bool alive =
+                    store.isLive(item.slot) && store.process(item.slot).pid == item.pid;
+                if (alive) {
+                    QVERIFY2(item.index.isValid(), "a live row lost its persistent index");
+                    QCOMPARE(proxy.data(QModelIndex(item.index), AppTreeModel::PidRole).toInt(),
+                             item.pid);
+                    QCOMPARE(proxy.mapToSource(QModelIndex(item.index)),
+                             model.indexOfSlot(item.slot));
+                } else {
+                    QVERIFY2(!item.index.isValid(), "a dead row kept its persistent index");
+                }
+            }
+        }
+    }
+
+    void anAppThatLosesItsLastProcessAndGainsOneInTheSameUpdateKeepsItsRow()
+    {
+        ProcessStore store;
+        AppTreeModel model;
+        ProcessValues zero;
+        model.apply(store.apply(sampleOf(
+            {process(0, 10, QStringLiteral("a"), ProcessGroup::Apps, QStringLiteral("App"))}, {},
+            {zero})));
+        const QPersistentModelIndex app(model.index(0, 0, model.index(0, 0)));
+        QVERIFY(app.isValid());
+        // The only process goes and another joins the app in one sample
+        model.apply(store.apply(sampleOf(
+            {process(1, 11, QStringLiteral("b"), ProcessGroup::Apps, QStringLiteral("App"))}, {0},
+            {zero, zero})));
+        QVERIFY2(app.isValid(), "the app row was removed and made again");
+        QCOMPARE(model.rowCount(QModelIndex(app)), 1);
+        QCOMPARE(treeProblems(model, store), QString());
+        // A slot still live that an added process takes counts as a removal and an insertion
+        model.apply(store.apply(sampleOf(
+            {process(1, 12, QStringLiteral("c"), ProcessGroup::Apps, QStringLiteral("App"))}, {},
+            {zero, zero})));
+        QCOMPARE(model.processCount(), 1);
+        QCOMPARE(model.data(model.indexOfSlot(1), AppTreeModel::PidRole).toInt(), 12);
+        QCOMPARE(treeProblems(model, store), QString());
+    }
+
+    void aSlotBeyondTheBoundIsIgnored()
+    {
+        ProcessStore store;
+        AppTreeModel model;
+        ProcessValues zero;
+        const ProcessUpdate update = store.apply(
+            sampleOf({process(ProcessStore::MaxSlots, 1, QStringLiteral("a"), ProcessGroup::System),
+                      process(0xffffffff, 2, QStringLiteral("b"), ProcessGroup::System),
+                      process(3, 3, QStringLiteral("c"), ProcessGroup::System)},
+                     {0xffffffff}, {zero}));
+        QCOMPARE(update.inserted.size(), 1u);
+        model.apply(update);
+        QCOMPARE(model.processCount(), 1);
+        QCOMPARE(treeProblems(model, store), QString());
+    }
+
     void applyPlusSortStaysUnderTwoMillisecondsAtAThousandRows_data()
     {
         QTest::addColumn<int>("processes");
@@ -482,20 +579,15 @@ class TestModels : public QObject {
         QFETCH(bool, allValuesChange);
         QFETCH(int, limitMicroseconds);
         const Timings timings =
-            timeTicks(processes, kTicks / (processes > 1000 ? 3 : 1), allValuesChange);
+            timeTicks(processes, benchRounds() / (processes > 1000 ? 3 : 1), allValuesChange);
         qInfo("apply plus sort, %d rows%s: median %.0f us, p95 %.0f us, worst %.0f us", processes,
               allValuesChange ? ", all values change" : "", timings.median, timings.p95,
               timings.worst);
         QTest::setBenchmarkResult(timings.median / 1000, QTest::WalltimeMilliseconds);
-        // The median of many ticks, so that a loaded machine does not fail it
-        // An unoptimized build is several times slower than the one that ships, so only an optimized one is held to the limit
-#ifdef __OPTIMIZE__
-        // A limit of 0 only reports
-        QVERIFY2(limitMicroseconds == 0 || timings.median < limitMicroseconds * timeoutScale(),
-                 qPrintable(QStringLiteral("median %1 us").arg(timings.median)));
-#else
-        qInfo("not held to %d us: the build is not optimized", limitMicroseconds);
-#endif
+        // Held to the limit only with KENSA_BENCH_ENFORCE set, since a build that is not optimized or a shared runner says nothing about it; a limit of 0 only reports
+        if (qEnvironmentVariableIsSet("KENSA_BENCH_ENFORCE") && limitMicroseconds > 0)
+            QVERIFY2(timings.median < limitMicroseconds * timeoutScale(),
+                     qPrintable(QStringLiteral("median %1 us").arg(timings.median)));
     }
 };
 

@@ -8,7 +8,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.ki18n
 import org.kde.kensa
 
-// The process tree fed by a fake helper, to look at the models at 1,000 rows
+// The process tree fed by a fake feed, to look at the models at 1,000 rows
 Kirigami.Page {
     id: page
 
@@ -55,11 +55,11 @@ Kirigami.Page {
         case AppTreeModel.PidColumn:
             return display;
         case AppTreeModel.CpuColumn:
-            return KI18n.i18nc("@item:intable percent of the processor", "%1 %", display.toFixed(1));
+            return KI18n.i18nc("@item:intable percent of the processor", "%1 %", Qt.locale().toString(display, "f", 1));
         case AppTreeModel.MemoryColumn:
-            return KI18n.i18nc("@item:intable mebibytes", "%1 MiB", (display / 1048576).toFixed(1));
+            return KI18n.i18nc("@item:intable mebibytes", "%1 MiB", Qt.locale().toString(display / 1048576, "f", 1));
         default:
-            return KI18n.i18nc("@item:intable mebibytes per second", "%1 MiB/s", (display / 1048576).toFixed(1));
+            return KI18n.i18nc("@item:intable mebibytes per second", "%1 MiB/s", Qt.locale().toString(display / 1048576, "f", 1));
         }
     }
 
@@ -80,7 +80,7 @@ Kirigami.Page {
         hold: hover.hovered
     }
 
-    FakeHelper {
+    PrototypeFeed {
         id: helper
         model: tree
         processCount: 1000
@@ -104,6 +104,7 @@ Kirigami.Page {
                     required property int index
                     required property string modelData
 
+                    objectName: "header" + index
                     width: page.columnWidthOf(index)
                     text: modelData
                     flat: true
@@ -125,6 +126,7 @@ Kirigami.Page {
             clip: true
             model: proxy
             columnWidthProvider: column => page.columnWidthOf(column)
+            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
 
             delegate: Item {
                 id: cell
@@ -161,6 +163,8 @@ Kirigami.Page {
                     anchors.verticalCenter: parent.verticalCenter
                     horizontalAlignment: cell.column === AppTreeModel.NameColumn ? Text.AlignLeft : Text.AlignRight
                     elide: Text.ElideRight
+                    // Names and command lines are other processes' text
+                    textFormat: Text.PlainText
                     font.bold: cell.bold
                     text: page.cellText(cell.column, cell.model.kind, cell.model.group, cell.model.display)
                 }
@@ -192,7 +196,8 @@ Kirigami.Page {
         QQC2.Label {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.smallSpacing
-            text: KI18n.i18nc("@info:status %1 is a number of processes, %2 a time in microseconds", "%1 processes, last update took %2 µs", tree.processCount, helper.lastApplyMicroseconds)
+            textFormat: Text.PlainText
+            text: KI18n.i18nc("@info:status %1 is a number of processes such as '1 process', %2 a time in microseconds", "%1, last update took %2 µs", KI18n.i18ncp("@info:status", "%1 process", "%1 processes", tree.processCount), Qt.locale().toString(helper.lastApplyMicroseconds, "f", 0))
         }
     }
 }

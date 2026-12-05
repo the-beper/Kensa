@@ -3,7 +3,6 @@
 #pragma once
 
 #include <QObject>
-#include <QtQml/qqmlregistration.h>
 
 #include <span>
 #include <vector>
@@ -11,7 +10,6 @@
 // One ring of floats per series (a core, a disk, an interface), as many samples as the longest history asks for. All series of a tick are pushed together, so one signal per tick tells a graph to redraw
 class HistoryStore : public QObject {
     Q_OBJECT
-    QML_ELEMENT
     Q_PROPERTY(int seriesCount READ seriesCount WRITE setSeriesCount NOTIFY seriesCountChanged)
     Q_PROPERTY(int capacity READ capacity WRITE setCapacity NOTIFY capacityChanged)
 

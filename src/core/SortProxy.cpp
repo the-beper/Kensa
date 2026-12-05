@@ -151,6 +151,9 @@ SortProxy::Order *SortProxy::orderFor(const QModelIndex &sourceParent) const
     const auto found = m_orders.find(keyOf(sourceParent));
     if (found != m_orders.end())
         return &found->second;
+    // An order never outlives the orders above it, so that removing a subtree finds all of them
+    if (sourceParent.isValid())
+        orderFor(sourceParent.parent());
     Order &order = m_orders[keyOf(sourceParent)];
     order.top = !sourceParent.isValid();
     if (!order.top)

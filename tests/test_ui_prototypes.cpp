@@ -4,10 +4,10 @@
 #include "UiHarness.h"
 
 #include "core/AppTreeModel.h"
-#include "core/FakeHelper.h"
 #include "core/HistoryStore.h"
 #include "core/SortProxy.h"
 #include "ui/HistoryGraph.h"
+#include "ui/PrototypeFeed.h"
 
 #include <QSignalSpy>
 
@@ -97,7 +97,7 @@ class TestUiPrototypes : public UiTestCase {
         Ui ui;
         QVERIFY(openProcesses(ui, 40));
         auto *proxy = objectOf<SortProxy>(ui.currentPage(), "proxy");
-        auto *helper = objectOf<FakeHelper>(ui.currentPage(), "helper");
+        auto *helper = objectOf<PrototypeFeed>(ui.currentPage(), "helper");
         auto *view = ui.item(QStringLiteral("processTree"));
         QVERIFY(proxy && helper && view);
         QTRY_VERIFY(proxy->rowCount(proxy->index(1, 0)) > 50);
@@ -109,7 +109,7 @@ class TestUiPrototypes : public UiTestCase {
         const QList<int> before = pidsBelow(*proxy, background);
         const int layouts = proxy->layoutChangeCount();
 
-        QSignalSpy ticks(helper, &FakeHelper::ticked);
+        QSignalSpy ticks(helper, &PrototypeFeed::ticked);
         QTRY_VERIFY(ticks.count() >= 15);
         QCOMPARE(proxy->layoutChangeCount(), layouts);
         // Rows that survived are in the order they had, and rows born meanwhile come after them
@@ -143,13 +143,13 @@ class TestUiPrototypes : public UiTestCase {
         Ui ui;
         QVERIFY(openProcesses(ui, 15));
         auto *proxy = objectOf<SortProxy>(ui.currentPage(), "proxy");
-        auto *helper = objectOf<FakeHelper>(ui.currentPage(), "helper");
+        auto *helper = objectOf<PrototypeFeed>(ui.currentPage(), "helper");
         auto *view = ui.item(QStringLiteral("processTree"));
         QVERIFY(proxy && helper && view);
         QTRY_VERIFY(proxy->rowCount(proxy->index(2, 0)) > 100);
         QMetaObject::invokeMethod(view, "expandRecursively", Q_ARG(int, -1), Q_ARG(int, -1));
 
-        QSignalSpy ticks(helper, &FakeHelper::ticked);
+        QSignalSpy ticks(helper, &PrototypeFeed::ticked);
         for (int round = 0; round < 6; ++round) {
             QTest::mouseMove(ui.window, round % 2 ? QPoint(1, 1) : centerOf(view));
             const int target = ticks.count() + 8;
@@ -172,9 +172,16 @@ class TestUiPrototypes : public UiTestCase {
         QVERIFY(proxy);
         QTRY_VERIFY(proxy->rowCount(proxy->index(2, 0)) > 100);
         QCOMPARE(proxy->sortColumn(), int(AppTreeModel::CpuColumn));
-        proxy->sortBy(AppTreeModel::MemoryColumn, Qt::DescendingOrder);
+        auto *header = ui.item(QStringLiteral("header3"));
+        QVERIFY(header);
+        // A click on the header of a column sorts by it, largest first; a second click turns it round
+        QTest::mouseClick(ui.window, Qt::LeftButton, {}, centerOf(header));
+        QTRY_COMPARE(proxy->sortColumn(), int(AppTreeModel::MemoryColumn));
+        QCOMPARE(proxy->sortOrder(), Qt::DescendingOrder);
         QTRY_VERIFY(sortedBelow(*proxy, proxy->index(2, 0)));
-        QCOMPARE(proxy->sortColumn(), int(AppTreeModel::MemoryColumn));
+        QTest::mouseClick(ui.window, Qt::LeftButton, {}, centerOf(header));
+        QTRY_COMPARE(proxy->sortOrder(), Qt::AscendingOrder);
+        QTRY_VERIFY(sortedBelow(*proxy, proxy->index(2, 0)));
     }
 
     void theCorePageFillsTheHistoryOfEverySeries()
@@ -183,7 +190,7 @@ class TestUiPrototypes : public UiTestCase {
         QVERIFY(ui.load({{QStringLiteral("prototype"), QStringLiteral("cores")}}));
         QTRY_VERIFY(ui.currentPage()
                     && ui.currentPage()->objectName() == QLatin1String("graphsPage"));
-        auto *helper = objectOf<FakeHelper>(ui.currentPage(), "helper");
+        auto *helper = objectOf<PrototypeFeed>(ui.currentPage(), "helper");
         auto *history = objectOf<HistoryStore>(ui.currentPage(), "history");
         auto *graph = ui.item(QStringLiteral("coreGraph"));
         QVERIFY(helper && history && graph);
@@ -194,14 +201,17 @@ class TestUiPrototypes : public UiTestCase {
         QVERIFY2(ui.layoutProblems().isEmpty(),
                  qPrintable(ui.layoutProblems().join(QLatin1Char('\n'))));
         QVERIFY(graph->width() > 100 && graph->height() > 100);
-        // The three ways to soften the edges can be chosen
+        // Each way to soften the edges can be chosen: soft vertices, multisampling of the layer, none
         auto *box = ui.item(QStringLiteral("edgesBox"));
         QVERIFY(box);
-        for (const int index : {2, 0}) {
+        auto *layer = graph->property("layer").value<QObject *>();
+        QVERIFY(layer);
+        for (const int index : {1, 2, 0}) {
             box->setProperty("currentIndex", index);
+            QTRY_COMPARE(graph->antialiasing(), index == 0);
+            QTRY_COMPARE(layer->property("enabled").toBool(), index == 1);
             QTest::qWait(60);
         }
-        QVERIFY2(graph->antialiasing(), "soft edges are the first choice");
     }
 };
 

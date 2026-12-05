@@ -33,6 +33,15 @@ const QList<std::pair<QString, QString>> &knownTooltipBindings()
     return known;
 }
 
+// Label texts that are not a translation call and are not plain text, with what they bind: functions of the window that return one of its own translated strings, as {file name, binding}
+const QList<std::pair<QString, QString>> &knownLabelBindings()
+{
+    static const QList<std::pair<QString, QString>> known = {
+        {QStringLiteral("Main.qml"), QStringLiteral("window.stateText")},
+    };
+    return known;
+}
+
 // Placeholder texts that are properties of the page, each a translated string chosen by the page
 const QStringList &knownPlaceholderBindings()
 {
@@ -45,6 +54,7 @@ struct Frame {
     // The value of `text:` and of `explanation:` set in this object, and where
     QString text;
     QString explanation;
+    QString textFormat;
     int textLine = 0;
     int explanationLine = 0;
     QList<std::pair<int, QString>> tooltips;
@@ -82,6 +92,8 @@ void scanFile(const QString &name, const QStringList &lines, Findings &findings)
     static const QRegularExpression typeBeforeBrace(
         QStringLiteral("([A-Za-z_][A-Za-z0-9_.]*)\\s*\\{\\s*$"));
     static const QRegularExpression textProperty(QStringLiteral("^\\s*text\\s*:\\s*(.*)$"));
+    static const QRegularExpression textFormatProperty(
+        QStringLiteral("^\\s*textFormat\\s*:\\s*(.*)$"));
     static const QRegularExpression explanationProperty(
         QStringLiteral("^\\s*explanation\\s*:\\s*(.*)$"));
     // The tooltip of a control or of an action, as an assignment at the start of a line
@@ -109,6 +121,9 @@ void scanFile(const QString &name, const QStringList &lines, Findings &findings)
                     top.blockProperty = QStringLiteral("text");
                     top.blockLine = number;
                 }
+            } else if (const auto formatMatch = textFormatProperty.match(raw);
+                       formatMatch.hasMatch()) {
+                top.textFormat = formatMatch.captured(1).trimmed();
             } else if (const auto explanationMatch = explanationProperty.match(raw);
                        explanationMatch.hasMatch()) {
                 top.explanation = explanationMatch.captured(1).trimmed();
@@ -159,6 +174,14 @@ void scanFile(const QString &name, const QStringList &lines, Findings &findings)
                         findings.problems << QStringLiteral("%1 binds a tooltip to `%2`")
                                                  .arg(where(line), shortValue(value));
                 }
+                // A label shows its text as plain text, unless it is a translation: a name or a command line from another process must not be read as markup (Text.AutoText takes rich text for anything that looks like it)
+                if (done.type.endsWith(QLatin1String("Label")) && !done.text.isEmpty()
+                    && !isTranslation(done.text)
+                    && done.textFormat != QLatin1String("Text.PlainText")
+                    && !knownLabelBindings().contains({name, done.text}))
+                    findings.problems
+                        << QStringLiteral("%1 binds a label to `%2` without Text.PlainText")
+                               .arg(where(done.textLine), shortValue(done.text));
                 if (done.type.endsWith(QLatin1String("PlaceholderMessage"))) {
                     ++findings.placeholders;
                     const auto check = [&](const QString &property, const QString &value, int line,
@@ -230,12 +253,21 @@ class TestQmlTextSources : public QObject {
             QStringLiteral("    text: KI18n.i18nc(\"@action:button\", \"Close\")"),
             QStringLiteral("    QQC2.ToolTip.text: text"),
             QStringLiteral("}"),
+            QStringLiteral("QQC2.Label {"),
+            QStringLiteral("    text: cell.model.display"),
+            QStringLiteral("}"),
+            QStringLiteral("QQC2.Label {"),
+            QStringLiteral("    text: cell.model.display"),
+            QStringLiteral("    textFormat: Text.PlainText"),
+            QStringLiteral("}"),
         };
         Findings findings;
         scanFile(QStringLiteral("Bad.qml"), lines, findings);
         QCOMPARE(findings.placeholders, 1);
         const QStringList expected = {
             QStringLiteral("Bad.qml:7 binds a tooltip to `model.name`"),
+            QStringLiteral(
+                "Bad.qml:14 binds a label to `cell.model.display` without Text.PlainText"),
             QStringLiteral("Bad.qml:2 binds the text of a placeholder to `someName`"),
             QStringLiteral(
                 "Bad.qml:3 binds the explanation of a placeholder to `KI18n.i18n(\"Owned "

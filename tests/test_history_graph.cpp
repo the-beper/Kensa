@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Kensa contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The history store, the vertices of the graph, the graph item in a window and the time to write the vertices of 256 series. The scene graph itself is not drawn here: the offscreen platform has only the software adaptation, which draws no geometry nodes
+// The history store, the vertices of the graph, the graph item in a window and the time to write the vertices of 256 series. Nothing is drawn here: the offscreen platform has only the software adaptation, which draws no geometry nodes, and its look needs a GPU session
 #include "core/HistoryStore.h"
 #include "ui/HistoryGeometry.h"
 #include "ui/HistoryGraph.h"
@@ -66,6 +66,9 @@ class TestHistoryGraph : public QObject {
     Q_OBJECT
 
   private Q_SLOTS:
+    // Any Qt warning fails the test function
+    void init() { QTest::failOnWarning(); }
+
     void aRingKeepsTheNewestSamplesOldestFirst()
     {
         HistoryStore store;
@@ -263,7 +266,7 @@ class TestHistoryGraph : public QObject {
             QTest::qWait(5);
         }
         QCOMPARE(store.size(7), 30);
-        // The offscreen platform renders with the software adaptation, which draws no geometry nodes: the graph hands it none
+        // The offscreen platform renders with the software adaptation (the null backend of the scene graph is not available there), which draws no geometry nodes: the graph hands it none
         QCOMPARE(graph.rebuilds(), qint64(0));
         // The item can change under the window without a warning
         graph.setAntialiasing(false);
@@ -317,13 +320,10 @@ class TestHistoryGraph : public QObject {
               feathered ? "feathered" : "plain", perSeries * 256, median,
               micros[micros.size() * 95 / 100], micros.front(), micros.back());
         QTest::setBenchmarkResult(median / 1000, QTest::WalltimeMilliseconds);
-#ifdef __OPTIMIZE__
-        // The best of 100 runs: a loaded machine slows single runs, not the best
-        QVERIFY2(micros.front() < 2000 * timeoutScale(),
-                 qPrintable(QStringLiteral("best %1 us").arg(micros.front())));
-#else
-        qInfo("not held to 2000 us: the build is not optimized");
-#endif
+        // Held to the limit only with KENSA_BENCH_ENFORCE set, since a build that is not optimized or a shared runner says nothing about it; the best of the runs, which a loaded machine does not slow
+        if (qEnvironmentVariableIsSet("KENSA_BENCH_ENFORCE"))
+            QVERIFY2(micros.front() < 2000 * timeoutScale(),
+                     qPrintable(QStringLiteral("best %1 us").arg(micros.front())));
     }
 };
 

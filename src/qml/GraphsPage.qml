@@ -7,7 +7,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.ki18n
 import org.kde.kensa
 
-// One load graph per core from a fake helper, to look at the graph item with 256 series
+// One load graph per core from a fake feed, to look at the graph item with 256 series
 Kirigami.Page {
     id: page
 
@@ -25,7 +25,7 @@ Kirigami.Page {
         id: history
     }
 
-    FakeHelper {
+    PrototypeFeed {
         id: helper
         history: history
         coreCount: 256
@@ -76,7 +76,8 @@ Kirigami.Page {
 
         QQC2.Label {
             Layout.fillWidth: true
-            text: KI18n.i18nc("@info:status %1 is a number of vertices, %2 a time in microseconds", "%1 vertices, last rebuild %2 µs", page.vertices, page.rebuild.toFixed(0))
+            textFormat: Text.PlainText
+            text: KI18n.i18nc("@info:status %1 is a number of vertices, %2 a time in microseconds", "%1 vertices, last rebuild %2 µs", Qt.locale().toString(page.vertices), Qt.locale().toString(page.rebuild, "f", 0))
         }
     }
 

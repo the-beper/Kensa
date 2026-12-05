@@ -60,6 +60,9 @@ struct ProcessUpdate {
 
 class ProcessStore {
   public:
+    // The most slots a store holds, as in the protocol's sample store: a slot at or above it is ignored
+    static constexpr quint32 MaxSlots = 65536;
+
     ProcessStore() = default;
 
     ProcessUpdate apply(const ProcessSample &sample);
