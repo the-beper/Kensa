@@ -70,7 +70,7 @@ jobs:
       CCACHE_NOHASHDIR: "1"
     container:
       # The digest of the Images run's Digest line, a literal here and in `gates` (the container key reads no file and no env), bumped in a reviewed commit together with flatpak_image_sha256
-      image: ghcr.io/the-beper/kensa-build@sha256:409fc505c780f3205f6afa3a25aebeca9c5fa83378bd7ac3d945f2f8eea49ce8
+      image: ghcr.io/the-beper/kensa-build@sha256:5f7453ec1c120151aec2d9404747f0285798fc97afe0a3c805e695d6572d64e4
       # Without credentials the pull is anonymous, and ghcr answers 403 for a private image
       credentials:
         username: ${{ github.actor }}
@@ -113,7 +113,7 @@ jobs:
       packages: read
     container:
       # The image of `check`
-      image: ghcr.io/the-beper/kensa-build@sha256:409fc505c780f3205f6afa3a25aebeca9c5fa83378bd7ac3d945f2f8eea49ce8
+      image: ghcr.io/the-beper/kensa-build@sha256:5f7453ec1c120151aec2d9404747f0285798fc97afe0a3c805e695d6572d64e4
       credentials:
         username: ${{ github.actor }}
         password: ${{ github.token }}
