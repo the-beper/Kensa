@@ -16,7 +16,7 @@ include(KDECMakeSettings)
 include(KDECompilerSettings NO_POLICY_SCOPE)
 
 # The minimums are what the KDE runtime 6.11 ships; they rise when a feature needs a newer release
-find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Widgets Quick Qml QuickControls2 DBus Protobuf)
+find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Widgets Quick Qml QuickControls2 DBus)
 find_package(KF6 6.32 REQUIRED COMPONENTS CoreAddons I18n DBusAddons IconThemes Kirigami)
 qt_standard_project_setup(REQUIRES 6.11)
 # The QML files are flattened with resource aliases, so there is no extra directory whose qmldir the new behaviour of this policy would generate; set after the setup call, which turns on the policies of the Qt it requires
@@ -39,19 +39,6 @@ target_link_libraries(kensa_ui PUBLIC
     Qt6::Gui Qt6::Quick Qt6::Qml Qt6::QuickControls2
     KF6::I18n KF6::I18nQml
 )
-
-# The classes of protocol/kensa.proto (QtProtobuf, from the SDK's protoc and qtprotobufgen) and the store that applies samples to a flat row table
-qt_add_library(kensa_protocol STATIC
-    src/protocol/Frame.cpp
-    src/protocol/Frame.h
-    src/protocol/SampleStore.cpp
-    src/protocol/SampleStore.h
-    src/protocol/ProtobufApply.cpp
-    src/protocol/ProtobufApply.h
-)
-qt_add_protobuf(kensa_protocol PROTO_FILES protocol/kensa.proto)
-target_include_directories(kensa_protocol PUBLIC src)
-target_link_libraries(kensa_protocol PUBLIC Qt6::Core Qt6::Protobuf)
 
 add_executable(kensa src/main.cpp)
 target_link_libraries(kensa PRIVATE
@@ -95,7 +82,7 @@ install(FILES ${KENSA_LICENSE_FILES} DESTINATION ${KDE_INSTALL_DATAROOTDIR}/lice
 
 include(CTest)
 if(BUILD_TESTING)
-    find_package(Qt6 REQUIRED COMPONENTS Test)
+    find_package(Qt6 REQUIRED COMPONENTS Test Protobuf)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     # Included by path because CMAKE_MODULE_PATH holds only ECM's directories
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/KensaTests.cmake)
@@ -105,6 +92,19 @@ if(BUILD_TESTING)
     kensa_add_test(ui_shell OFFSCREEN I18N LIBS ${ui_test_libs})
 
     kensa_add_test(qml_text_sources SOURCE_DIR LIBS Qt6::Test)
+
+    # The classes of protocol/kensa.proto (QtProtobuf, from the SDK's protoc and qtprotobufgen) and the store that applies samples to a flat row table; only the tests build it until the app links it, so the Flatpak does not
+    qt_add_library(kensa_protocol STATIC EXCLUDE_FROM_ALL
+        src/protocol/Frame.cpp
+        src/protocol/Frame.h
+        src/protocol/SampleStore.cpp
+        src/protocol/SampleStore.h
+        src/protocol/ProtobufApply.cpp
+        src/protocol/ProtobufApply.h
+    )
+    qt_add_protobuf(kensa_protocol PROTO_FILES protocol/kensa.proto)
+    target_include_directories(kensa_protocol PUBLIC src)
+    target_link_libraries(kensa_protocol PUBLIC Qt6::Core Qt6::Protobuf)
 
     # The protocol: golden frames from protocol/golden, and the decode-plus-diff benchmark
     kensa_add_test(protocol SOURCE_DIR LIBS kensa_protocol Qt6::Test)

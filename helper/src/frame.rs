@@ -191,6 +191,45 @@ mod tests {
         assert_eq!(envelope.unwrap(), Some(Envelope { body: None }));
     }
 
+    fn frame_of(body: &[u8]) -> Vec<u8> {
+        let mut frame = (body.len() as u32).to_le_bytes().to_vec();
+        frame.extend_from_slice(body);
+        frame
+    }
+
+    #[test]
+    fn an_inner_length_that_overruns_the_frame_is_a_decode_error() {
+        // field 3 (sample) claims 127 bytes and the frame has two
+        let frame = frame_of(&[0x1a, 0x7f, 0x08, 0x01]);
+        let error = read_frame(&mut frame.as_slice(), MAX_FRAME_FROM_HELPER).unwrap_err();
+        assert!(matches!(error, FrameError::Decode(_)), "{error}");
+    }
+
+    #[test]
+    fn a_frame_of_empty_repeated_entries_decodes_within_the_frame() {
+        use crate::v1::envelope::Body;
+        let entries = 20_000;
+        let sample: Vec<u8> = std::iter::repeat_n([0x3a, 0x00], entries)
+            .flatten()
+            .collect();
+        let mut body = vec![0x1a];
+        let mut len = sample.len();
+        while len >= 0x80 {
+            body.push((len & 0x7f) as u8 | 0x80);
+            len >>= 7;
+        }
+        body.push(len as u8);
+        body.extend_from_slice(&sample);
+        let frame = frame_of(&body);
+        let envelope = read_frame(&mut frame.as_slice(), MAX_FRAME_FROM_HELPER)
+            .unwrap()
+            .unwrap();
+        match envelope.body {
+            Some(Body::Sample(sample)) => assert_eq!(sample.new_processes.len(), entries),
+            other => panic!("not a sample: {other:?}"),
+        }
+    }
+
     #[test]
     fn garbage_is_an_error_and_never_a_panic() {
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;

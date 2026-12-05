@@ -1,10 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Kensa contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Golden frames: the files of `protocol/golden/` that the C++ tests decode too
-//!
-//! `KENSA_UPDATE_GOLDEN=1 cargo test golden` rewrites the frames built from code; the ones recorded on a host also need
-//! `KENSA_RECORDED_DIR`, a folder with the redacted `t0.tsv`, `t1.tsv`, `t0.sys` and `t1.sys` of a recording
+//! Golden frames of `protocol/golden/`, which the C++ tests decode too: `KENSA_UPDATE_GOLDEN=1 cargo test golden` rewrites the frames built from code, and with `KENSA_RECORDED_DIR` set it also rebuilds the recorded ones from the folder's `t0` and `t1` files (see `load_recording`); without it the recorded frames are only verified
 
 use std::fmt::Write as _;
 use std::fs;
@@ -328,7 +325,7 @@ fn golden_dir() -> PathBuf {
 }
 
 fn updating() -> bool {
-    std::env::var_os("KENSA_UPDATE_GOLDEN").is_some()
+    std::env::var_os("KENSA_UPDATE_GOLDEN").is_some_and(|value| !value.is_empty() && value != "0")
 }
 
 macro_rules! line {
@@ -558,7 +555,7 @@ fn numbers<T: std::str::FromStr>(csv: &str) -> Vec<T> {
     csv.split(',').filter_map(|v| v.parse().ok()).collect()
 }
 
-/// A recording of a host: the rows and the system lines of `dump.py`'s files, `name.tsv` and `name.sys`
+/// A recording of a host, already redacted: `name.tsv` has one row per process, tab separated (the word row, slot, pid, start time, ppid, uid, kernel thread 0 or 1, CPU per mille, resident and swap KiB, I/O read and write bytes per second, threads, state character, nice, then comm, cmdline, exe and cgroup as hex), and `name.sys` has the lines cpu (total and kernel per mille), cores (two comma lists), mem (eight KiB values in the order of the `Memory` fields) and load (three load averages times 100, running and total tasks)
 fn load_recording(dir: &std::path::Path, name: &str) -> Table {
     let rows = fs::read_to_string(dir.join(format!("{name}.tsv"))).unwrap();
     let mut processes = Vec::new();
@@ -689,10 +686,7 @@ fn coded_golden_frames_match_the_code() {
 
 #[test]
 fn recorded_golden_frames_decode_to_their_text_and_encode_back() {
-    if updating() {
-        let Some(dir) = std::env::var_os("KENSA_RECORDED_DIR") else {
-            return;
-        };
+    if let (true, Some(dir)) = (updating(), std::env::var_os("KENSA_RECORDED_DIR")) {
         let dir = PathBuf::from(dir);
         let first = load_recording(&dir, "t0");
         let second = load_recording(&dir, "t1");
@@ -734,4 +728,61 @@ fn the_sizes_of_a_thousand_synthetic_processes() {
     );
     assert!(steady.len() < first_frame.len() / 4);
     assert!(first_frame.len() < MAX_FRAME_FROM_HELPER as usize);
+}
+
+#[test]
+fn the_recorded_frames_keep_their_redaction() {
+    const KEPT: [&str; 8] = [
+        "-.slice",
+        "system.slice",
+        "user.slice",
+        "app.slice",
+        "session.slice",
+        "background.slice",
+        "init.scope",
+        "machine.slice",
+    ];
+    let numbered = |text: &str, prefix: &str, suffix: &str| {
+        text.strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(suffix))
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    };
+    for name in RECORDED {
+        let (_, envelope, _) = read_golden(name);
+        let Some(Body::Sample(sample)) = envelope.body else {
+            panic!("{name} is not a sample");
+        };
+        for user in &sample.users {
+            let user_name = String::from_utf8_lossy(&user.name);
+            assert!(
+                user_name == "root" || numbered(&user_name, "user", ""),
+                "{user_name}"
+            );
+        }
+        for p in &sample.new_processes {
+            assert!(p.uid <= 1000, "uid {}", p.uid);
+            let comm = String::from_utf8_lossy(&p.comm).into_owned();
+            let own = format!("/usr/bin/{comm}");
+            assert!(p.exe.is_empty() || p.exe == own.as_bytes(), "exe of {comm}");
+            let mut arguments = p.cmdline.split(|&b| b == 0);
+            if !p.cmdline.is_empty() {
+                assert_eq!(arguments.next(), Some(own.as_bytes()), "argv0 of {comm}");
+                for argument in arguments.filter(|a| !a.is_empty()) {
+                    assert!(argument.iter().all(|&b| b == b'x'), "an argument of {comm}");
+                }
+            }
+            let cgroup = String::from_utf8_lossy(&p.cgroup).into_owned();
+            for component in cgroup.split('/').filter(|c| !c.is_empty()) {
+                let unit = component
+                    .rsplit_once('.')
+                    .is_some_and(|(stem, _)| numbered(stem, "unit-", ""));
+                assert!(
+                    unit || KEPT.contains(&component)
+                        || component == "user-1000.slice"
+                        || component == "user@1000.service",
+                    "cgroup component {component}"
+                );
+            }
+        }
+    }
 }

@@ -6,6 +6,16 @@
 
 namespace kensa {
 
+// The most the app reads in one frame, whatever the helper announces; the cap in force is the smaller of the two
+constexpr quint32 LocalFrameCap = 16u * 1024 * 1024;
+// The bound for the first frame, read before any announcement exists
+constexpr quint32 HelloFrameCap = 64u * 1024;
+
+constexpr quint32 frameCap(quint32 announced)
+{
+    return announced < LocalFrameCap ? announced : LocalFrameCap;
+}
+
 enum class FrameStatus {
     Complete,
     // the buffer holds a prefix of a frame

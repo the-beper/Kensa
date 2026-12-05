@@ -11,7 +11,7 @@ namespace kensa {
 
 class SampleStore;
 
-// Applies a decoded Sample: users, apps, gone, new processes, then the columns; false when the columns are inconsistent
+// Applies a decoded Sample to the store; false, with the store untouched, when SampleStore::apply refuses it
 bool applySample(SampleStore &store, const v1::Sample &sample);
 
 // The QtProtobuf path of the helper link: bytes of an Envelope in, the diff in the store out
@@ -19,7 +19,7 @@ class ProtobufDecoder {
   public:
     // The generated registrars of an enum list run before or after qtprotoreg's own call depending on the link order, so the types are registered here too
     ProtobufDecoder();
-    // False when the bytes are not an Envelope holding a Sample, or the Sample is inconsistent
+    // False when the bytes are not an Envelope holding a Sample within the limits of SampleStore, or the Sample is refused; the limits on the number of entries are read off the wire first, so that a frame of empty entries costs no object per entry
     bool applyEnvelope(SampleStore &store, QByteArrayView envelope);
 
   private:

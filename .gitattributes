@@ -8,5 +8,5 @@
 *.png binary
 *.jpg binary
 *.xz binary
-protocol/golden/*.bin binary
 *.gz binary
+*.bin binary

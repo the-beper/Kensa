@@ -71,6 +71,7 @@ message Capabilities {
 }
 
 enum Profile {
+  // zero is the default of an unset field, so a Configure that leaves the profile out asks for foreground
   PROFILE_FOREGROUND = 0;
   PROFILE_HIDDEN = 1;
   PROFILE_BACKGROUND = 2;
@@ -158,6 +159,7 @@ message App {
 
 // The static part of a process, sent when the helper first sees a (pid, start time); slots are dense integers
 message NewProcess {
+  // the lowest free slot, so the slots in use never pass the rows the app holds plus the new ones of this sample
   uint32 slot = 1;
   uint32 pid = 2;
   // clock ticks since boot

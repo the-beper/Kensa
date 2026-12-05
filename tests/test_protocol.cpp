@@ -52,9 +52,9 @@ quint32 helperCap()
     kensa::v1::Envelope hello;
     QProtobufSerializer serializer;
     const QByteArray frame = readFile(QStringLiteral("hello.bin"));
-    const kensa::FrameView view = kensa::nextFrame(frame, std::numeric_limits<quint32>::max());
+    const kensa::FrameView view = kensa::nextFrame(frame, kensa::HelloFrameCap);
     return hello.deserialize(&serializer, view.body) && hello.hasHello()
-               ? hello.hello().maxFrameFromHelper()
+               ? kensa::frameCap(hello.hello().maxFrameFromHelper())
                : 0;
 }
 
@@ -73,6 +73,48 @@ kensa::v1::Sample decodeSample(const QByteArray &envelope)
         return {};
     }
     return decoded.sample();
+}
+kensa::v1::NewProcess newProcess(quint32 slot, quint32 pid = 1)
+{
+    kensa::v1::NewProcess process;
+    process.setSlot(slot);
+    process.setPid(pid);
+    process.setComm("p");
+    return process;
+}
+
+QByteArray envelopeOf(const kensa::v1::Sample &sample)
+{
+    kensa::v1::Envelope envelope;
+    envelope.setSample(sample);
+    QProtobufSerializer serializer;
+    return envelope.serialize(&serializer);
+}
+
+QByteArray varint(quint64 value)
+{
+    QByteArray out;
+    do {
+        const char byte = char(value & 0x7f);
+        value >>= 7;
+        out.append(value ? char(byte | 0x80) : byte);
+    } while (value);
+    return out;
+}
+
+// A length-delimited field with a one-byte tag
+QByteArray lenField(char tag, const QByteArray &body)
+{
+    return QByteArray(1, tag) + varint(quint64(body.size())) + body;
+}
+
+QByteArray repeated(const char *entry, size_t count)
+{
+    QByteArray out;
+    for (size_t i = 0; i < count; ++i) {
+        out.append(entry, 2);
+    }
+    return out;
 }
 } // namespace
 
@@ -159,7 +201,6 @@ class ProtocolTest : public QObject {
         QCOMPARE(store.liveCount(), 5);
         QCOMPARE(store.update().inserted, (std::vector<quint32>{0, 1, 2, 3, 4}));
         QVERIFY(store.update().removed.empty());
-        QCOMPARE(store.update().ignored, 0u);
         QCOMPARE(store.rows().at(2).comm, QByteArray("we\"ird\\na\xffme"));
         QCOMPARE(store.rows().at(2).cmdline,
                  QByteArray("/usr/bin/we\"ird\0line\nbreak\0\xff\xfe\0", 30));
@@ -196,13 +237,11 @@ class ProtocolTest : public QObject {
         }
         QVERIFY(sawSlotZero);
 
-        // the same values again change nothing
-        QVERIFY(decoder.applyEnvelope(store, body(QStringLiteral("sample-small-steady"), cap)));
-        // only the two slots that arrive as new again are rebuilt, and they take their values again
-        for (const kensa::SlotChange &change : store.update().changed) {
-            QVERIFY(change.slot == 2 || change.slot == 5);
-        }
-        QCOMPARE(store.update().inserted.size(), size_t(2));
+        // the same sample again frees slots that are no longer live: refused, and nothing moves
+        const uint64_t seq = store.update().seq;
+        QVERIFY(!decoder.applyEnvelope(store, body(QStringLiteral("sample-small-steady"), cap)));
+        QCOMPARE(store.update().seq, seq);
+        QCOMPARE(store.liveCount(), 5);
     }
 
     void storeReplaysTheHostFrames()
@@ -218,42 +257,151 @@ class ProtocolTest : public QObject {
         QCOMPARE(store.liveCount(), first.count(QStringLiteral("\nnew ")));
         QCOMPARE(qsizetype(store.update().inserted.size()), store.liveCount());
         QVERIFY(!store.update().changed.empty());
-        QCOMPARE(store.update().ignored, 0u);
 
         QVERIFY(decoder.applyEnvelope(store, body(QStringLiteral("sample-host-steady"), cap)));
         QCOMPARE(store.liveCount(), steady.count(QStringLiteral("\nrow ")));
         QCOMPARE(qsizetype(store.update().inserted.size()), steady.count(QStringLiteral("\nnew ")));
         QVERIFY(!store.update().removed.empty());
-        QCOMPARE(store.update().ignored, 0u);
     }
 
     void storeRefusesWhatIsInconsistent()
     {
         kensa::SampleStore store;
-        store.begin(1, 0, 0);
-        kensa::NewRow row;
-        row.slot = kensa::SampleStore::MaxSlots;
-        QVERIFY(!store.insert(std::move(row)));
+        kensa::ProtobufDecoder decoder;
+        kensa::v1::Sample first;
+        first.setSeq(1);
+        first.setNewProcesses({newProcess(0), newProcess(1), newProcess(2)});
+        QVERIFY(decoder.applyEnvelope(store, envelopeOf(first)));
+        // slot 1 is dead below the end of the rows
+        kensa::v1::Sample second;
+        second.setSeq(2);
+        second.setGone({1});
+        QVERIFY(decoder.applyEnvelope(store, envelopeOf(second)));
+        QCOMPARE(store.liveCount(), 2);
+
+        // each of these carries a valid new row and user besides the fault, so that a partial apply would show
+        auto refused = [&](const char *what, auto &&mutate) {
+            kensa::v1::Sample sample;
+            sample.setSeq(3);
+            sample.setNewProcesses({newProcess(3, 77)});
+            kensa::v1::User user;
+            user.setUid(5);
+            sample.setUsers({user});
+            mutate(sample);
+            QVERIFY2(!decoder.applyEnvelope(store, envelopeOf(sample)), what);
+            QCOMPARE(store.liveCount(), 2);
+            QCOMPARE(store.update().seq, uint64_t(2));
+            QCOMPARE(store.rows().size(), size_t(3));
+            QVERIFY(store.users().isEmpty());
+        };
+        refused("gone of a slot that is not live", [](kensa::v1::Sample &s) { s.setGone({1}); });
+        refused("gone of a slot beyond the rows", [](kensa::v1::Sample &s) { s.setGone({99}); });
+        refused("gone listed twice", [](kensa::v1::Sample &s) { s.setGone({2, 2}); });
+        refused("new row on a live slot", [](kensa::v1::Sample &s) {
+            s.setNewProcesses({newProcess(3, 77), newProcess(0, 78)});
+        });
+        refused("new row listed twice", [](kensa::v1::Sample &s) {
+            s.setNewProcesses({newProcess(3, 77), newProcess(3, 78)});
+        });
+        refused("slot beyond the rows plus the new ones", [](kensa::v1::Sample &s) {
+            s.setNewProcesses({newProcess(3, 77), newProcess(1000, 78)});
+        });
+        refused("slot at the cap", [](kensa::v1::Sample &s) {
+            s.setNewProcesses({newProcess(3, 77), newProcess(kensa::SampleStore::MaxSlots)});
+        });
+        refused("column of the wrong length", [](kensa::v1::Sample &s) {
+            kensa::v1::Columns c;
+            c.setSlot({0, 2});
+            c.setCpuPermille({5});
+            s.setColumns(c);
+        });
+        refused("column slot that is not live", [](kensa::v1::Sample &s) {
+            kensa::v1::Columns c;
+            c.setSlot({0, 1});
+            s.setColumns(c);
+        });
+        refused("column slot at the cap", [](kensa::v1::Sample &s) {
+            kensa::v1::Columns c;
+            c.setSlot({kensa::SampleStore::MaxSlots});
+            s.setColumns(c);
+        });
+        refused("column slot listed twice", [](kensa::v1::Sample &s) {
+            kensa::v1::Columns c;
+            c.setSlot({2, 2});
+            s.setColumns(c);
+        });
+        refused("state above 127", [](kensa::v1::Sample &s) {
+            kensa::v1::Columns c;
+            c.setSlot({0});
+            c.setState(QByteArray("\xc8", 1));
+            s.setColumns(c);
+        });
+
+        // a slot freed and taken again in one sample, and a dead slot taken, are fine, and the store still works after the refusals
+        kensa::v1::Sample reuse;
+        reuse.setSeq(4);
+        reuse.setGone({2});
+        reuse.setNewProcesses({newProcess(2, 500), newProcess(1, 501)});
+        kensa::v1::Columns columns;
+        columns.setSlot({2, 1});
+        columns.setCpuPermille({9, 8});
+        reuse.setColumns(columns);
+        QVERIFY(decoder.applyEnvelope(store, envelopeOf(reuse)));
+        QCOMPARE(store.liveCount(), 3);
+        QCOMPARE(store.rows().at(2).pid, 500u);
+        QCOMPARE(store.rows().at(1).cpuPermille, 8u);
+    }
+
+    void hostileFramesAreRefusedCheaply()
+    {
+        kensa::SampleStore store;
+        kensa::ProtobufDecoder decoder;
+
+        // an inner length that runs past the end of the frame
+        QVERIFY(!decoder.applyEnvelope(store, QByteArray("\x1a\x7f\x08\x01", 4)));
+        QVERIFY(!decoder.applyEnvelope(store, lenField(0x1a, QByteArray("\x3a\x05\x08", 3))));
+
+        // many empty repeated entries: more than the cap is refused before an object is made for each, fewer fail on the duplicate slot
+        QVERIFY(!decoder.applyEnvelope(
+            store, lenField(0x1a, repeated("\x3a\x00", kensa::SampleStore::MaxSlots + 1))));
+        QVERIFY(!decoder.applyEnvelope(store, lenField(0x1a, repeated("\x3a\x00", 5000))));
+        QVERIFY(!decoder.applyEnvelope(
+            store, lenField(0x1a, repeated("\x2a\x00", kensa::SampleStore::MaxUsers + 1))));
+        QVERIFY(!decoder.applyEnvelope(
+            store, lenField(0x1a, repeated("\x32\x00", kensa::SampleStore::MaxApps + 1))));
+
+        // a packed array that claims more bytes than any legal sample has
+        const QByteArray cpu = QByteArray(1, '\x12')
+                               + varint(10u * kensa::SampleStore::MaxSlots + 1)
+                               + QByteArray(10u * kensa::SampleStore::MaxSlots + 1, '\0');
+        QVERIFY(!decoder.applyEnvelope(store, lenField(0x1a, lenField(0x4a, cpu))));
         QCOMPARE(store.liveCount(), 0);
+        QVERIFY(store.rows().empty());
+    }
 
-        row = {};
-        row.slot = 3;
-        QVERIFY(store.insert(std::move(row)));
-        QVERIFY(!store.remove(2));
-        QVERIFY(!store.remove(99));
+    void textBeyondTheCapsIsCut()
+    {
+        kensa::v1::NewProcess process = newProcess(0);
+        process.setComm(QByteArray(100, 'c'));
+        process.setCmdline(QByteArray(40000, 'a'));
+        process.setExe(QByteArray(5000, 'e'));
+        process.setCgroup(QByteArray(5000, 'g'));
+        kensa::v1::Sample sample;
+        sample.setNewProcesses({process});
+        kensa::SampleStore store;
+        kensa::ProtobufDecoder decoder;
+        QVERIFY(decoder.applyEnvelope(store, envelopeOf(sample)));
+        QCOMPARE(store.rows().at(0).comm.size(), kensa::SampleStore::MaxComm);
+        QCOMPARE(store.rows().at(0).cmdline.size(), kensa::SampleStore::MaxCmdline);
+        QCOMPARE(store.rows().at(0).exe.size(), kensa::SampleStore::MaxPath);
+        QCOMPARE(store.rows().at(0).cgroup.size(), kensa::SampleStore::MaxPath);
+    }
 
-        const std::vector<quint32> slotIds{3, 7};
-        const std::vector<quint32> cpu{5};
-        kensa::ColumnSpans columns;
-        columns.slot = slotIds;
-        columns.cpuPermille = cpu;
-        QVERIFY(!store.applyColumns(columns));
-
-        const std::vector<quint32> cpuTwo{5, 6};
-        columns.cpuPermille = cpuTwo;
-        QVERIFY(store.applyColumns(columns));
-        QCOMPARE(store.update().ignored, 1u);
-        QCOMPARE(store.rows().at(3).cpuPermille, 5u);
+    void theCapInForceIsTheSmallerOne()
+    {
+        QCOMPARE(kensa::frameCap(100), 100u);
+        QCOMPARE(kensa::frameCap(std::numeric_limits<quint32>::max()), kensa::LocalFrameCap);
+        QCOMPARE(kensa::frameCap(0), 0u);
     }
 
     void randomBytesNeverCrashTheDecoder()
@@ -281,12 +429,12 @@ class ProtocolTest : public QObject {
         kensa::v1::Sample sample;
         sample.setSeq(9);
         kensa::v1::NewProcess process;
-        process.setSlot(1);
+        process.setSlot(0);
         process.setPid(42);
         process.setComm("sh");
         sample.setNewProcesses({process});
         kensa::v1::Columns columns;
-        columns.setSlot({1});
+        columns.setSlot({0});
         columns.setCpuPermille({77});
         sample.setColumns(columns);
         kensa::v1::Envelope envelope;
@@ -296,8 +444,8 @@ class ProtocolTest : public QObject {
         kensa::SampleStore store;
         kensa::ProtobufDecoder decoder;
         QVERIFY(decoder.applyEnvelope(store, envelope.serialize(&serializer)));
-        QCOMPARE(store.rows().at(1).pid, 42u);
-        QCOMPARE(store.rows().at(1).cpuPermille, 77u);
+        QCOMPARE(store.rows().at(0).pid, 42u);
+        QCOMPARE(store.rows().at(0).cpuPermille, 77u);
         QCOMPARE(decodeSample(envelope.serialize(&serializer)).seq(), uint64_t(9));
     }
 };

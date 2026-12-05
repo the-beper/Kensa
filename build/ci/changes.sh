@@ -29,7 +29,7 @@ is_shipped_notice() {
 # Every input that can change the bundle or the way it is built: the C++, QML and Rust sources, CMake, the data files, the catalogs, the licences, the build scripts and the workflows
 is_packaging() {
     case $1 in
-        build/* | .github/* | cmake/* | CMakeLists.txt | */CMakeLists.txt | src/* | helper/* | protocol/* | Cargo.toml | Cargo.lock | rust-toolchain.toml | data/* | po/* | REUSE.toml | LICENSES/*) return 0 ;;
+        build/* | .github/* | cmake/* | CMakeLists.txt | */CMakeLists.txt | src/* | helper/* | protocol/*.proto | Cargo.toml | Cargo.lock | rust-toolchain.toml | data/* | po/* | REUSE.toml | LICENSES/*) return 0 ;;
     esac
     return 1
 }

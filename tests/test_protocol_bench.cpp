@@ -140,8 +140,7 @@ QByteArray goldenBody(const QString &name)
         return {};
     }
     const QByteArray frame = file.readAll();
-    return QByteArray(
-        kensa::nextFrame(frame, std::numeric_limits<quint32>::max()).body.toByteArray());
+    return QByteArray(kensa::nextFrame(frame, kensa::LocalFrameCap).body.toByteArray());
 }
 
 kensa::v1::Sample sampleOf(const QByteArray &envelope)
@@ -172,6 +171,9 @@ Series recordedSeries(int rows)
     const kensa::v1::Sample first = sampleOf(goldenBody(QStringLiteral("sample-host-first")));
     const kensa::v1::Sample steady = sampleOf(goldenBody(QStringLiteral("sample-host-steady")));
     const qsizetype base = first.newProcesses().size();
+    if (base == 0 || first.columns().slot().size() != base) {
+        return {};
+    }
     QHash<quint32, qsizetype> steadyIndex;
     for (qsizetype i = 0; i < steady.columns().slot().size(); ++i) {
         steadyIndex.insert(steady.columns().slot().at(i), i);
@@ -250,6 +252,7 @@ class ProtocolBench : public QObject {
         QFETCH(QString, source);
         QFETCH(int, rows);
         const Series series = makeSeries(source, rows);
+        QVERIFY2(!series.first.isEmpty(), "the series could not be built");
         kensa::SampleStore store;
         kensa::ProtobufDecoder decoder;
         QVERIFY(decoder.applyEnvelope(store, series.first));
@@ -272,6 +275,7 @@ class ProtocolBench : public QObject {
         QFETCH(QString, source);
         QFETCH(int, rows);
         const Series series = makeSeries(source, rows);
+        QVERIFY2(!series.first.isEmpty(), "the series could not be built");
         // cppcheck-suppress variableScope ; the counter is used inside the QBENCHMARK macro, which cppcheck does not expand
         int i = 0;
         QBENCHMARK
@@ -290,6 +294,7 @@ class ProtocolBench : public QObject {
         QFETCH(QString, source);
         QFETCH(int, rows);
         const Series series = makeSeries(source, rows);
+        QVERIFY2(!series.first.isEmpty(), "the series could not be built");
         kensa::SampleStore store;
         kensa::ProtobufDecoder decoder;
         QVERIFY(decoder.applyEnvelope(store, series.first));
@@ -316,6 +321,7 @@ class ProtocolBench : public QObject {
         QFETCH(QString, source);
         QFETCH(int, rows);
         const Series series = makeSeries(source, rows);
+        QVERIFY2(!series.first.isEmpty(), "the series could not be built");
         kensa::ProtobufDecoder decoder;
         QBENCHMARK
         {
@@ -327,10 +333,14 @@ class ProtocolBench : public QObject {
     void percentiles()
     {
         const bool enforce = qEnvironmentVariableIsSet("KENSA_BENCH_ENFORCE");
-        const int rounds = qMax(qEnvironmentVariableIntValue("KENSA_BENCH_ROUNDS"), 200);
+        int rounds = qEnvironmentVariableIntValue("KENSA_BENCH_ROUNDS");
+        if (rounds <= 0) {
+            rounds = 200;
+        }
         for (const QString &source : {QStringLiteral("synthetic"), QStringLiteral("recorded")}) {
             for (const int rows : {1000, 5000}) {
                 const Series series = makeSeries(source, rows);
+                QVERIFY2(!series.first.isEmpty(), "the series could not be built");
                 kensa::SampleStore store;
                 kensa::ProtobufDecoder decoder;
                 QVERIFY(decoder.applyEnvelope(store, series.first));
@@ -347,8 +357,9 @@ class ProtocolBench : public QObject {
                 });
                 const auto decode =
                     timed(rounds, [&](int i) { sampleOf(series.steady.at(i % SteadyFrames)); });
-                const auto apply = timed(
-                    1000, [&](int i) { kensa::applySample(store, decoded.at(i % SteadyFrames)); });
+                const auto apply = timed(rounds, [&](int i) {
+                    kensa::applySample(store, decoded.at(i % SteadyFrames));
+                });
                 qInfo("%s %d rows: first %lld B, steady %lld B | decode+apply median %.0f us p95 "
                       "%.0f us | decode median %.0f us p95 %.0f us | apply median %.0f us p95 %.0f "
                       "us",

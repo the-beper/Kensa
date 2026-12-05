@@ -25,9 +25,18 @@ allow = [
     "MIT",
     "Unicode-3.0",
 ]
+# foldhash is behind prost-build's petgraph, which runs in the build script and is not linked into the helper
+exceptions = [
+    { crate = "foldhash", allow = ["Zlib"] },
+]
 
 [bans]
 multiple-versions = "deny"
+# Older copies that prost brings: prost-derive is a proc-macro on syn 2 while the macros of zbus are on syn 3, and the petgraph of prost-build keeps hashbrown 0.15 beside the 0.17 of indexmap; neither is linked into the helper
+skip = [
+    { crate = "hashbrown@0.15.5", reason = "build-time through prost" },
+    { crate = "syn@2.0.119", reason = "build-time through prost" },
+]
 
 [sources]
 unknown-registry = "deny"

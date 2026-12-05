@@ -2,9 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "protocol/SampleStore.h"
 
+#include <algorithm>
+
 namespace kensa {
 
 namespace {
+enum Mark : quint8 {
+    Gone = 1,
+    Inserted = 2,
+    Seen = 4,
+};
+
 // Sets a field and its role bit when the value differs
 template <typename T> void assign(T &field, T value, ColumnRole role, quint16 &mask)
 {
@@ -18,82 +26,117 @@ template <typename T> bool sizedFor(std::span<const T> column, size_t rows)
 {
     return column.empty() || column.size() == rows;
 }
+
+QByteArray capped(QByteArray text, qsizetype length)
+{
+    if (text.size() > length) {
+        text.truncate(length);
+    }
+    return text;
+}
 } // namespace
 
-void SampleStore::begin(uint64_t seq, uint64_t monotonicNs, quint32 skipped)
+bool SampleStore::apply(SampleInput &in)
 {
-    m_update.seq = seq;
-    m_update.monotonicNs = monotonicNs;
-    m_update.skipped = skipped;
-    m_update.removed.clear();
-    m_update.inserted.clear();
-    m_update.changed.clear();
-    m_update.ignored = 0;
-}
-
-bool SampleStore::remove(quint32 slot)
-{
-    if (slot >= m_rows.size() || !m_rows[slot].live) {
-        return false;
-    }
-    m_rows[slot] = ProcessRow();
-    --m_live;
-    m_update.removed.push_back(slot);
-    return true;
-}
-
-bool SampleStore::insert(NewRow &&row)
-{
-    if (row.slot >= MaxSlots) {
-        return false;
-    }
-    if (row.slot >= m_rows.size()) {
-        m_rows.resize(row.slot + 1);
-    }
-    ProcessRow &target = m_rows[row.slot];
-    if (!target.live) {
-        ++m_live;
-    }
-    target = ProcessRow();
-    target.live = true;
-    target.pid = row.pid;
-    target.startTime = row.startTime;
-    target.ppid = row.ppid;
-    target.uid = row.uid;
-    target.kernelThread = row.kernelThread;
-    target.appSlot = row.appSlot;
-    target.comm = std::move(row.comm);
-    target.cmdline = std::move(row.cmdline);
-    target.exe = std::move(row.exe);
-    target.cgroup = std::move(row.cgroup);
-    m_update.inserted.push_back(row.slot);
-    return true;
-}
-
-void SampleStore::setUser(quint32 uid, QByteArray name)
-{
-    m_users.insert(uid, std::move(name));
-}
-
-void SampleStore::setApp(quint32 slot, AppInfo &&app)
-{
-    m_apps.insert(slot, std::move(app));
-}
-
-void SampleStore::setSystem(SystemCounters &&system)
-{
-    m_system = std::move(system);
-}
-
-bool SampleStore::applyColumns(const ColumnSpans &c)
-{
+    const size_t newCount = in.news.size();
+    const ColumnSpans &c = in.columns;
     const size_t n = c.slot.size();
+
+    // Everything is checked before anything changes
+    if (in.gone.size() > size_t(m_live) || newCount > MaxSlots
+        || m_users.size() + in.users.size() > MaxUsers
+        || m_apps.size() + in.apps.size() > MaxApps) {
+        return false;
+    }
+    for (const AppEntry &app : in.apps) {
+        if (app.slot == 0 || app.slot >= MaxApps) {
+            return false;
+        }
+    }
+    // The rows grow by at most one per new row, so a far slot cannot ask for memory the frame did not pay for
+    const size_t limit = std::min<size_t>(m_rows.size() + newCount, MaxSlots);
+    m_marks.assign(limit, 0);
+    auto liveAfter = [&](quint32 slot) {
+        const quint8 marks = m_marks[slot];
+        return (marks & Inserted) || (slot < m_rows.size() && m_rows[slot].live && !(marks & Gone));
+    };
+    for (const quint32 slot : in.gone) {
+        if (slot >= m_rows.size() || !m_rows[slot].live || (m_marks[slot] & Gone)) {
+            return false;
+        }
+        m_marks[slot] |= Gone;
+    }
+    quint32 highest = 0;
+    for (const NewRow &row : in.news) {
+        if (row.slot >= limit || liveAfter(row.slot)) {
+            return false;
+        }
+        m_marks[row.slot] |= Inserted;
+        highest = std::max(highest, row.slot);
+    }
     if (!sizedFor(c.cpuPermille, n) || !sizedFor(c.rssKib, n) || !sizedFor(c.swapKib, n)
         || !sizedFor(c.ioReadBps, n) || !sizedFor(c.ioWriteBps, n) || !sizedFor(c.threads, n)
         || !sizedFor(c.nice, n) || !sizedFor(c.gpuEngineNs, n)
         || (!c.state.isEmpty() && size_t(c.state.size()) != n)) {
         return false;
     }
+    for (const char state : c.state) {
+        if (state < 0) {
+            return false;
+        }
+    }
+    for (const quint32 slot : c.slot) {
+        if (slot >= limit || !liveAfter(slot) || (m_marks[slot] & Seen)) {
+            return false;
+        }
+        m_marks[slot] |= Seen;
+    }
+
+    m_update.seq = in.seq;
+    m_update.monotonicNs = in.monotonicNs;
+    m_update.skipped = in.skipped;
+    m_update.removed.clear();
+    m_update.inserted.clear();
+    m_update.changed.clear();
+    for (UserEntry &user : in.users) {
+        m_users.insert(user.uid, capped(std::move(user.name), MaxName));
+    }
+    for (AppEntry &app : in.apps) {
+        app.info.appId = capped(std::move(app.info.appId), MaxAppText);
+        app.info.desktopId = capped(std::move(app.info.desktopId), MaxAppText);
+        app.info.name = capped(std::move(app.info.name), MaxAppText);
+        app.info.iconName = capped(std::move(app.info.iconName), MaxAppText);
+        m_apps.insert(app.slot, std::move(app.info));
+    }
+    for (const quint32 slot : in.gone) {
+        m_rows[slot] = ProcessRow();
+        --m_live;
+        m_update.removed.push_back(slot);
+    }
+    if (newCount != 0 && highest >= m_rows.size()) {
+        m_rows.resize(highest + 1);
+    }
+    for (NewRow &row : in.news) {
+        ProcessRow &target = m_rows[row.slot];
+        target = ProcessRow();
+        target.live = true;
+        target.pid = row.pid;
+        target.startTime = row.startTime;
+        target.ppid = row.ppid;
+        target.uid = row.uid;
+        target.kernelThread = row.kernelThread;
+        target.appSlot = row.appSlot;
+        target.comm = capped(std::move(row.comm), MaxComm);
+        target.cmdline = capped(std::move(row.cmdline), MaxCmdline);
+        target.exe = capped(std::move(row.exe), MaxPath);
+        target.cgroup = capped(std::move(row.cgroup), MaxPath);
+        ++m_live;
+        m_update.inserted.push_back(row.slot);
+    }
+    if (in.system) {
+        m_system = std::move(*in.system);
+    }
+
     const bool cpu = !c.cpuPermille.empty();
     const bool rss = !c.rssKib.empty();
     const bool swap = !c.swapKib.empty();
@@ -105,10 +148,6 @@ bool SampleStore::applyColumns(const ColumnSpans &c)
     const bool gpu = !c.gpuEngineNs.empty();
     for (size_t i = 0; i < n; ++i) {
         const quint32 slot = c.slot[i];
-        if (slot >= m_rows.size() || !m_rows[slot].live) {
-            ++m_update.ignored;
-            continue;
-        }
         ProcessRow &row = m_rows[slot];
         quint16 mask = 0;
         if (cpu) {

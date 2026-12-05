@@ -104,3 +104,10 @@ path = "data/io.github.the_beper.kensa.metainfo.xml"
 precedence = "override"
 SPDX-FileCopyrightText = ["2026 Kensa contributors", "2026 Kinefin contributors"]
 SPDX-License-Identifier = "CC0-1.0"
+
+# The notices of the crates the helper links: Kensa's own header lines stay, and the Apache-2.0 text that build/license-files.txt installs is the one the crate prost is under
+[[annotations]]
+path = "third_party/crate-licenses.txt"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "The authors of the crates it lists"
+SPDX-License-Identifier = "Apache-2.0"

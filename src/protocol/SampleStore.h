@@ -7,7 +7,7 @@
 #include <QHash>
 
 #include <cstdint>
-
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -119,6 +119,29 @@ struct SlotChange {
     bool operator==(const SlotChange &) const = default;
 };
 
+struct UserEntry {
+    quint32 uid = 0;
+    QByteArray name;
+};
+
+struct AppEntry {
+    quint32 slot = 0;
+    AppInfo info;
+};
+
+// A decoded sample in the terms of the store, whatever decoder made it; the store moves the text out of the new rows
+struct SampleInput {
+    uint64_t seq = 0;
+    uint64_t monotonicNs = 0;
+    quint32 skipped = 0;
+    std::optional<SystemCounters> system;
+    std::span<UserEntry> users;
+    std::span<AppEntry> apps;
+    std::span<const quint32> gone;
+    std::span<NewRow> news;
+    ColumnSpans columns;
+};
+
 // What one sample did to the store, in the order the models need it: one update per sample, never one signal per row
 struct SampleUpdate {
     uint64_t seq = 0;
@@ -127,25 +150,24 @@ struct SampleUpdate {
     std::vector<quint32> removed;
     std::vector<quint32> inserted;
     std::vector<SlotChange> changed;
-    // entries of the columns that named a slot without a live process
-    quint32 ignored = 0;
 };
 
-// The rows of the process table as a vector indexed by slot, and the diff of every sample against it
+// The rows of the process table as a vector indexed by slot, and the diff of every sample against it; the helper is a peer, so a sample is checked whole before anything changes
 class SampleStore {
   public:
     // Slots are dense integers; a larger one is a protocol error, not a reason to allocate
-    static constexpr quint32 MaxSlots = 1u << 20;
+    static constexpr quint32 MaxSlots = 65536;
+    static constexpr size_t MaxUsers = 4096;
+    static constexpr size_t MaxApps = 4096;
+    // Text beyond these lengths is cut, as the helper cuts it before it sends
+    static constexpr qsizetype MaxComm = 64;
+    static constexpr qsizetype MaxPath = 4096;
+    static constexpr qsizetype MaxCmdline = 32 * 1024;
+    static constexpr qsizetype MaxName = 256;
+    static constexpr qsizetype MaxAppText = 1024;
 
-    // Starts a sample: clears the update of the previous one
-    void begin(uint64_t seq, uint64_t monotonicNs, quint32 skipped);
-    bool remove(quint32 slot);
-    bool insert(NewRow &&row);
-    void setUser(quint32 uid, QByteArray name);
-    void setApp(quint32 slot, AppInfo &&app);
-    void setSystem(SystemCounters &&system);
-    // False when a column has entries but not as many as slot
-    bool applyColumns(const ColumnSpans &columns);
+    // Applies the sample, or returns false and leaves the store and its last update as they were: a gone for a slot that is not live or listed twice, a new row on a slot that stays live or listed twice, a slot at or beyond MaxSlots or beyond the rows plus the new ones, a column of the wrong length, a state above 127, a column slot that is not live or listed twice, too many users or apps
+    bool apply(SampleInput &input);
 
     const std::vector<ProcessRow> &rows() const { return m_rows; }
     qsizetype liveCount() const { return m_live; }
@@ -161,6 +183,8 @@ class SampleStore {
     SystemCounters m_system;
     QHash<quint32, QByteArray> m_users;
     QHash<quint32, AppInfo> m_apps;
+    // marks of one apply, reused so that a steady sample allocates nothing
+    std::vector<quint8> m_marks;
 };
 
 } // namespace kensa

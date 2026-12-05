@@ -47,6 +47,17 @@ pub struct Header {
     pub skipped: u32,
 }
 
+/// Text is cut to these lengths before it is sent; the app cuts at the same lengths when it stores it
+pub const MAX_COMM: usize = 64;
+pub const MAX_PATH: usize = 4096;
+pub const MAX_CMDLINE: usize = 32 * 1024;
+pub const MAX_NAME: usize = 256;
+pub const MAX_APP_TEXT: usize = 1024;
+
+fn cut(text: &[u8], max: usize) -> Vec<u8> {
+    text.get(..max).unwrap_or(text).to_vec()
+}
+
 type Identity = (u32, u64);
 
 fn identities(table: Option<&Table>) -> HashMap<u32, Identity> {
@@ -74,10 +85,10 @@ pub fn build_sample(header: Header, current: &Table, previous: Option<&Table>) -
             ppid: p.ppid,
             uid: p.uid,
             kernel_thread: p.kernel_thread,
-            comm: p.comm.clone(),
-            cmdline: p.cmdline.clone(),
-            exe: p.exe.clone(),
-            cgroup: p.cgroup.clone(),
+            comm: cut(&p.comm, MAX_COMM),
+            cmdline: cut(&p.cmdline, MAX_CMDLINE),
+            exe: cut(&p.exe, MAX_PATH),
+            cgroup: cut(&p.cgroup, MAX_PATH),
             app_slot: p.app_slot,
         })
         .collect();
@@ -109,13 +120,22 @@ pub fn build_sample(header: Header, current: &Table, previous: Option<&Table>) -
             .users
             .iter()
             .filter(|user| !known_users.contains(&user.uid))
-            .cloned()
+            .map(|user| v1::User {
+                uid: user.uid,
+                name: cut(&user.name, MAX_NAME),
+            })
             .collect(),
         apps: current
             .apps
             .iter()
             .filter(|app| !known_apps.contains(&app.slot))
-            .cloned()
+            .map(|app| v1::App {
+                slot: app.slot,
+                app_id: cut(&app.app_id, MAX_APP_TEXT),
+                desktop_id: cut(&app.desktop_id, MAX_APP_TEXT),
+                name: cut(&app.name, MAX_APP_TEXT),
+                icon_name: cut(&app.icon_name, MAX_APP_TEXT),
+            })
             .collect(),
         new_processes,
         gone,
@@ -132,7 +152,11 @@ fn columns(processes: &[Process]) -> v1::Columns {
         io_read_bps: processes.iter().map(|p| p.io_read_bps).collect(),
         io_write_bps: processes.iter().map(|p| p.io_write_bps).collect(),
         threads: processes.iter().map(|p| p.threads).collect(),
-        state: processes.iter().map(|p| p.state).collect(),
+        // one ASCII character per process
+        state: processes
+            .iter()
+            .map(|p| if p.state.is_ascii() { p.state } else { b'?' })
+            .collect(),
         nice: processes.iter().map(|p| p.nice).collect(),
         gpu_engine_ns: processes.iter().map(|p| p.gpu_engine_ns).collect(),
     }
@@ -166,6 +190,26 @@ mod tests {
         assert!(sample.gone.is_empty());
         assert!(sample.users.is_empty());
         assert_eq!(sample.columns.map(|c| c.slot.len()), Some(1000));
+    }
+
+    #[test]
+    fn text_is_cut_to_the_caps() {
+        let mut table = synthetic(2, 0);
+        table.processes[0].comm = vec![b'c'; 100];
+        table.processes[0].cmdline = vec![b'a'; 40_000];
+        table.processes[0].exe = vec![b'e'; 5000];
+        table.processes[0].cgroup = vec![b'g'; 5000];
+        table.processes[1].state = 0xc8;
+        table.users[0].name = vec![b'u'; 300];
+        let sample = build_sample(header(1), &table, None);
+        let first = &sample.new_processes[0];
+        assert_eq!(first.comm.len(), MAX_COMM);
+        assert_eq!(first.cmdline.len(), MAX_CMDLINE);
+        assert_eq!(first.exe.len(), MAX_PATH);
+        assert_eq!(first.cgroup.len(), MAX_PATH);
+        assert_eq!(sample.users[0].name.len(), MAX_NAME);
+        let columns = sample.columns.unwrap();
+        assert_eq!(columns.state, [b'S', b'?']);
     }
 
     #[test]
