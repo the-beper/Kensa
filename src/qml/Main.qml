@@ -57,6 +57,23 @@ Kirigami.ApplicationWindow {
     visible: true
     title: KI18n.i18nc("@title:window", "Kensa")
 
+    // The development page to open instead of the start page, from the hidden --prototype option: processes or cores
+    property string prototype
+
+    // A page made here is placed in the window first, so that the engine does not warn about a graphical object outside the scene
+    function openPage(file: string): void {
+        const page = Qt.createComponent(Qt.resolvedUrl(file)).createObject(contentItem);
+        pageStack.replace(page);
+    }
+
+    Component.onCompleted: {
+        // The start page is in the stack once the window is complete
+        if (prototype === "processes")
+            Qt.callLater(openPage, "ProcessesPage.qml");
+        else if (prototype === "cores")
+            Qt.callLater(openPage, "GraphsPage.qml");
+    }
+
     // The start page has no title and no actions, so a header bar above it would stay empty
     pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.None
 

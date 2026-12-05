@@ -58,6 +58,27 @@ target_link_libraries(kensa_ui PUBLIC
     KF6::I18n KF6::I18nQml
 )
 
+# The models, the history store and the graph item, and the pages that show them
+target_include_directories(kensa_ui PUBLIC src)
+# The generated type registration includes the headers by their file names
+target_include_directories(kensa_ui PRIVATE src/core src/ui)
+target_sources(kensa_ui PRIVATE
+    src/core/AppTreeModel.cpp
+    src/core/FakeHelper.cpp
+    src/core/HistoryStore.cpp
+    src/core/ProcessStore.cpp
+    src/core/SortProxy.cpp
+    src/ui/HistoryGeometry.cpp
+    src/ui/HistoryGraph.cpp
+)
+foreach(page ProcessesPage GraphsPage)
+    set_source_files_properties(src/qml/${page}.qml PROPERTIES QT_RESOURCE_ALIAS ${page}.qml)
+endforeach()
+qt_target_qml_sources(kensa_ui QML_FILES
+    src/qml/ProcessesPage.qml
+    src/qml/GraphsPage.qml
+)
+
 add_executable(kensa src/main.cpp)
 target_link_libraries(kensa PRIVATE
     kensa_core kensa_ui kensa_uiplugin
@@ -120,6 +141,11 @@ if(BUILD_TESTING)
     kensa_add_test(ui_shell OFFSCREEN I18N LIBS ${ui_test_libs})
     kensa_add_test(ui_helper OFFSCREEN I18N DBUS LIBS ${ui_test_libs} kensa_fakes)
     add_dependencies(test_ui_helper fake_helper)
+
+    kensa_add_test(ui_prototypes OFFSCREEN I18N LIBS ${ui_test_libs})
+
+    kensa_add_test(models LIBS kensa_ui Qt6::Test)
+    kensa_add_test(history_graph OFFSCREEN LIBS kensa_ui kensa_uiplugin Qt6::Test Qt6::Gui Qt6::Quick Qt6::Qml)
 
     kensa_add_test(qml_text_sources SOURCE_DIR LIBS Qt6::Test)
 

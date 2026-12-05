@@ -83,6 +83,10 @@ int main(int argc, char *argv[])
     // --help shows the translated short description
     QCommandLineParser parser;
     aboutData.setupCommandLine(&parser);
+    // Opens a development page (processes or cores) in place of the start page
+    QCommandLineOption prototype(QStringLiteral("prototype"), QString(), QStringLiteral("page"));
+    prototype.setFlags(QCommandLineOption::HiddenFromHelp);
+    parser.addOption(prototype);
     parser.process(app);
     aboutData.processCommandLine(&parser);
 
@@ -105,6 +109,7 @@ int main(int argc, char *argv[])
     engine.setInitialProperties({{QStringLiteral("helper"), QVariant::fromValue(&launcher)}});
     // Backs the KI18n singleton the QML files import from org.kde.ki18n (KI18n.i18n() and its variants)
     KLocalization::setupLocalizedContext(&engine);
+    engine.setInitialProperties({{QStringLiteral("prototype"), parser.value(prototype)}});
     engine.loadFromModule(QStringLiteral("org.kde.kensa"), QStringLiteral("Main"));
     if (engine.rootObjects().isEmpty()) {
         qCritical("Could not load the Kensa QML shell");
