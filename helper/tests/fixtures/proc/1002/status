@@ -1,0 +1,15 @@
+Name:	defunct
+Umask:	0022
+State:	Z (zombie)
+Tgid:	1002
+Ngid:	0
+Pid:	1002
+PPid:	1000
+TracerPid:	0
+Uid:	1000	1000	1000	1000
+Gid:	1000	1000	1000	1000
+FDSize:	64
+Threads:	1
+Cpus_allowed_list:	0-3
+voluntary_ctxt_switches:	5
+nonvoluntary_ctxt_switches:	0

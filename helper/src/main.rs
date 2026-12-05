@@ -5,10 +5,12 @@
 mod bus;
 
 mod act;
+mod collect;
 mod serve;
 // The only module with unsafe code
 #[allow(unsafe_code)]
 mod sys;
+mod timing;
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -18,6 +20,8 @@ use std::process::ExitCode;
 const EXIT_OK: u8 = 0;
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
+
+const SCAN_RUNS: usize = 20;
 
 const VERSION: &str = concat!("kensa-helper ", env!("CARGO_PKG_VERSION"));
 
@@ -30,7 +34,7 @@ Usage: kensa-helper --version
 Host helper of the Kensa task manager, started by the app.
 
   --version   print the version and exit
-  self-test   print key=value lines about this system; exit 1 if a probe failed
+  self-test   print key=value lines about this system, with the time a scan of its processes takes; exit 1 if a probe failed
   serve       talk to the app on the socket inherited as descriptor N (3 by default)
   act         send SIGTERM or SIGKILL to the process with this PID and start time (field 22
               of /proc/PID/stat); run by pkexec, it answers `ok` or `error <Name>` on stdout
@@ -130,6 +134,7 @@ fn self_test() -> u8 {
         ("visible_pids", visible_pids()),
         ("cgroup_v2", cgroup_v2()),
     ];
+    let probes = probes.into_iter().chain(timing::probes(SCAN_RUNS));
     match write_report(&mut io::stdout().lock(), probes) {
         Ok(true) => EXIT_OK,
         Ok(false) | Err(_) => EXIT_FAILURE,
@@ -174,21 +179,11 @@ fn flatpak_sandbox() -> io::Result<String> {
 fn visible_pids() -> io::Result<String> {
     let mut count = 0_usize;
     for entry in fs::read_dir("/proc")? {
-        if is_pid_name(&entry?.file_name()) {
+        if collect::proc::pid_of(&entry?.file_name()).is_some() {
             count += 1;
         }
     }
     Ok(count.to_string())
-}
-
-fn is_pid_name(name: &OsStr) -> bool {
-    match name.to_str() {
-        // u32::from_str alone would also accept a leading +
-        Some(name) if name.bytes().all(|byte| byte.is_ascii_digit()) => {
-            name.parse::<u32>().is_ok_and(|pid| pid > 0)
-        }
-        _ => false,
-    }
 }
 
 // Only the root of a cgroup v2 hierarchy has cgroup.controllers: v1 and hybrid hosts say no
@@ -270,18 +265,6 @@ mod tests {
         for (text, release) in cases {
             assert_eq!(parse_kernel_release(text), release, "{text:?}");
         }
-    }
-
-    #[test]
-    fn only_decimal_pids_count() {
-        for name in ["1", "42", "4194304"] {
-            assert!(is_pid_name(OsStr::new(name)), "{name:?}");
-        }
-        for name in ["", "0", "+1", " 1", "1a", "self", "thread-self"] {
-            assert!(!is_pid_name(OsStr::new(name)), "{name:?}");
-        }
-        assert!(!is_pid_name(OsStr::new("4294967296")));
-        assert!(!is_pid_name(OsStr::from_bytes(b"1\xff")));
     }
 
     #[test]

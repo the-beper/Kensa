@@ -1,0 +1,25 @@
+Name:	odd) (name x
+Umask:	0022
+State:	S (sleeping)
+Tgid:	1001
+Ngid:	0
+Pid:	1001
+PPid:	1000
+TracerPid:	0
+Uid:	1000	1000	1000	1000
+Gid:	1000	1000	1000	1000
+FDSize:	64
+VmPeak:	   30000 kB
+VmSize:	   29000 kB
+VmLck:	       0 kB
+VmHWM:	   80000 kB
+VmRSS:	   80000 kB
+RssAnon:	   60000 kB
+RssFile:	   19000 kB
+RssShmem:	    1000 kB
+VmData:	    4000 kB
+VmSwap:	       0 kB
+Threads:	4
+Cpus_allowed_list:	0-3
+voluntary_ctxt_switches:	10
+nonvoluntary_ctxt_switches:	1
