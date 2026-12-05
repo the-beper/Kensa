@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Feature request
+description: An idea for Kensa
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like
+      description: The problem you want to solve, and how you imagine it working. If another task manager has it, say where.
+    validations:
+      required: true
+  - type: dropdown
+    id: parity
+    attributes:
+      label: Do the Windows 11 Task Manager or Mission Center have it?
+      description: Kensa's features follow the Windows 11 Task Manager where Linux has the data, and Mission Center.
+      options:
+        - The Windows 11 Task Manager has it
+        - Mission Center has it
+        - Both have it
+        - Neither has it
+        - I do not know
+    validations:
+      required: true

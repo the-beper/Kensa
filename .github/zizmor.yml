@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "*": hash-pin

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Kensa contributors -->
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<component type="desktop-application">
+  <id>io.github.the_beper.kensa</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.the_beper">
+    <name>the-beper</name>
+  </developer>
+  <name>Kensa</name>
+  <summary>Task manager and system monitor</summary>
+  <description>
+    <p>Kensa is a task manager and system monitor for KDE Plasma. It is in early development: this version opens a window with nothing to monitor yet.</p>
+    <p>The planned pages show the processes and apps that run on the system and how they use the processor, memory, disks, network, and graphics card. Further pages will list the services and startup apps.</p>
+  </description>
+  <launchable type="desktop-id">io.github.the_beper.kensa.desktop</launchable>
+  <translation type="gettext">kensa</translation>
+  <url type="homepage">https://github.com/the-beper/Kensa</url>
+  <url type="bugtracker">https://github.com/the-beper/Kensa/issues</url>
+  <url type="vcs-browser">https://github.com/the-beper/Kensa</url>
+  <branding>
+    <color type="primary" scheme_preference="light">#ffe9ef</color>
+    <color type="primary" scheme_preference="dark">#4a0b2f</color>
+  </branding>
+  <releases>
+    <release version="0.0.1" date="2026-12-05" type="development">
+      <description>
+        <p>The first development build: a window with a placeholder page, as a Flatpak for x86_64. The aarch64 packaging is not built yet.</p>
+      </description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1"/>
+  <recommends>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </recommends>
+  <provides>
+    <binary>kensa</binary>
+  </provides>
+</component>

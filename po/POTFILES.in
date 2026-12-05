@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Every source file with an i18n() call, one path per line from the repository root: po/extract.sh fails on a source that is not listed
+src/main.cpp
+src/qml/Main.qml

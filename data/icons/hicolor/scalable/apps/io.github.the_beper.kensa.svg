@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Kensa contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <!-- Kensa icon, original vector artwork: a heartbeat trace whose baseline turns into a bar graph. The straight edges of the trace and bars lie on a 3-unit grid, so they stay sharp at 32, 48, 64, 128 and 256 px; the 16 and 22 px icons are separate pixel-aligned redraws of this one, so change them together -->
+  <defs>
+    <linearGradient id="tile" x1="10" y1="3" x2="38" y2="45" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#f0506f"/>
+      <stop offset="0.5" stop-color="#d22c57"/>
+      <stop offset="1" stop-color="#962058"/>
+    </linearGradient>
+    <linearGradient id="glyph" x1="16" y1="9" x2="32" y2="39" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#ffe9ef"/>
+    </linearGradient>
+  </defs>
+  <!-- The bottom edge has a short hard shadow, as in KDE's colorful icon style. -->
+  <rect x="4" y="5" width="40" height="39" rx="8" fill="#3e0a26" opacity="0.22"/>
+  <rect x="4" y="4" width="40" height="39" rx="8" fill="url(#tile)"/>
+  <!-- The shadow parts touch but never overlap, so it looks the same whether a renderer applies the group opacity once or per child. -->
+  <g transform="translate(1.5 1.5)" fill="#4a0b2f" opacity="0.28">
+    <path d="M9 31.5 H11.5 L15 10.5 L18.5 36 L21 31.5 H37.5" fill="none" stroke="#4a0b2f" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M24 30 V18.75 Q24 18 24.75 18 H26.25 Q27 18 27 18.75 V30 Z M30 30 V12.75 Q30 12 30.75 12 H32.25 Q33 12 33 12.75 V30 Z M36 30 V21.75 Q36 21 36.75 21 H38.25 Q39 21 39 21.75 V30 Z"/>
+  </g>
+  <g fill="url(#glyph)">
+    <path d="M9 31.5 H11.5 L15 10.5 L18.5 36 L21 31.5 H37.5" fill="none" stroke="url(#glyph)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M24 31.5 V18.75 Q24 18 24.75 18 H26.25 Q27 18 27 18.75 V31.5 Z M30 31.5 V12.75 Q30 12 30.75 12 H32.25 Q33 12 33 12.75 V31.5 Z M36 31.5 V21.75 Q36 21 36.75 21 H38.25 Q39 21 39 21.75 V31.5 Z"/>
+  </g>
+</svg>

@@ -1,0 +1,174 @@
+<!--
+SPDX-FileCopyrightText: 2026 Kensa contributors
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
+# Architecture
+
+## Contents
+
+- [Overview](#overview)
+- [Decisions](#decisions)
+- [Helper security rules](#helper-security-rules)
+- [Protocol rules](#protocol-rules)
+- [Code map](#code-map)
+- [Deliberate exceptions to the KDE HIG](#deliberate-exceptions-to-the-kde-hig)
+- [Known limitations](#known-limitations)
+
+Kensa is a task manager for KDE Plasma 6 made of two programs: `kensa`, a C++20, Qt 6 and Kirigami application that runs in the Flatpak sandbox and owns the whole interface, and `kensa-helper`, a Rust program built as a static binary that does the work on the host behind a closed, versioned protocol.
+
+This page is for contributors: the design, the rules at the boundary between the two programs, and a map of the code. How to build, test and check it is in [CONTRIBUTING.md](../CONTRIBUTING.md). Most of the design is not built yet. The tree holds the window with a placeholder page and a helper that runs a self-test, and every part that does not exist yet is marked as planned.
+
+## Overview
+
+A Flatpak app has a PID namespace of its own and sees only its own processes, so a task manager needs code on the host, whatever language it is written in. Kensa splits the work along that line:
+
+```mermaid
+flowchart LR
+    subgraph SB["Flatpak sandbox"]
+        UI["kensa: QML pages, models, history, desktop integration"]
+        DH["kensa-helper serve --sandboxed: degraded mode only"]
+    end
+    subgraph HOST["Host, with the user's rights"]
+        FSH["flatpak-session-helper"]
+        H["kensa-helper serve"]
+        SRC["/proc, /sys, cgroups, /etc, desktop files"]
+        BUS["system bus and user manager"]
+        TOOLS["journalctl, udevadm"]
+    end
+    subgraph ROOT["Host, as root, one action"]
+        PK["pkexec kensa-helper act"]
+    end
+    UI -- "HostCommand" --> FSH
+    FSH -- "starts" --> H
+    UI <-- "protobuf frames on a socket pair" --> H
+    H --> SRC
+    H --> BUS
+    H --> TOOLS
+    H --> PK
+    UI -. "grant removed" .-> DH
+```
+
+| Process | Runs | Job | State |
+| --- | --- | --- | --- |
+| `kensa` | In the sandbox, one instance (`KDBusService::Unique`) | The interface, the models, the history, the desktop integration; starts and supervises the helper | The window with a placeholder page |
+| `kensa-helper serve` | On the host, a child of `flatpak-session-helper`, one per run of `kensa` | Host data, app identity, actions on the user's own processes, host D-Bus services, host tools | Planned |
+| `kensa-helper serve --sandboxed` | In the sandbox, a child of `kensa` | The degraded mode: system-wide counters only | Planned |
+| `kensa-helper act` | On the host, as root through `pkexec`; one action, then it exits | Actions on other users' processes, and raised priority | Planned |
+| `kensa-helper self-test` | Anywhere | Prints what the helper sees of the system it runs on, as `key=value` lines | Exists |
+
+The rest of this section is planned.
+
+### How the helper starts
+
+`kensa` opens its own copy of the helper, `/app/libexec/kensa-helper`, and calls `HostCommand` of `org.freedesktop.Flatpak.Development` with that file as fd 4 and one end of a socket pair as fd 3, running `/proc/self/fd/4 serve`. A restart after a Flatpak update therefore still runs the build of the running deploy; if that start fails, Kensa runs the helper from the deploy's path instead. The `WATCH_BUS` flag makes the session helper signal the helper when `kensa` goes away, and the helper also exits at the end of file on fd 3.
+
+The helper speaks first. Its `Hello` carries the protocol version, the build, its limits and the capabilities it found on the host (cgroup v2, pidfds, a reachable system bus, the host tools in `PATH`, the page size and others), which the interface turns into features it shows, hides or explains. No `Hello` within 3 s counts as a failed start.
+
+### Samples
+
+After `Configure` (interval, profile, the columns shown), the helper samples on its own timer and sends one `Sample` per tick. The interface answers `Ack` once the GUI thread has applied it, and while a sample is unacknowledged the helper skips its next scan, so a busy interface costs neither CPU nor socket buffer. A sample is columnar: the strings of a process travel once, when it is first seen, and later samples carry packed numbers indexed by a slot per process.
+
+### Failures and the degraded mode
+
+When the helper exits, or sends no sample for four intervals, the interface kills it if needed and starts it again after 0.5, 1, 2 and 4 s, at most four times a minute. After that it falls back to the degraded mode, with a message box that names the failure and offers Retry.
+
+The degraded mode is also what runs when `--talk-name=org.freedesktop.Flatpak` is removed. The same binary then runs inside the sandbox and the pages keep the system-wide counters (CPU, memory, swap, pressure, disks, network, GPU, sensors, batteries); a message box names what is missing (processes, apps, services, users, startup apps, app history and every action) and the command that restores host access, `flatpak override --user --talk-name=org.freedesktop.Flatpak io.github.the_beper.kensa`. Since nothing else in the manifest leads out of the sandbox, the degraded mode is a real containment mode.
+
+## Decisions
+
+| Decision | Reason |
+| --- | --- |
+| Flatpak only, for x86_64 and aarch64; no native packages and no AppImage | One package to build and test, natively on both architectures in CI. The sandbox bounds the interface, which shows text that any process can write, and the KDE runtime brings the updates of Qt and KDE Frameworks without a Kensa release |
+| The interface is C++20, Qt 6 and Kirigami | Kirigami, KDE Frameworks and QML are C++-first: `KDBusService`, `KConfig`, `KNotification`, `KStatusNotifierItem` and `KGlobalAccel` need no bindings, and the build, the UI test harness and the checks come from two existing C++ and QML apps ([THIRD_PARTY.md](../THIRD_PARTY.md#carried-over-from-kinefin-and-kuickshare)) |
+| The host work is a separate Rust program, built static for `<arch>-unknown-linux-musl` and started once per run | The helper is the only code outside the sandbox, it reads data that other users' processes control, and as root it serves the administrator path, so a parser bug there must not become memory corruption. A static binary uses no library of the host, so one build serves every distribution. One start per run, rather than one per sample or action, keeps the cost of a start out of every tick |
+| One grant out of the sandbox, `--talk-name=org.freedesktop.Flatpak` (planned) | System-bus and user-manager calls run in the helper, so the sandbox needs no system-bus names and no session-bus `org.freedesktop.systemd1`, which would be a way out as wide as the Flatpak grant. With a single way out, removing it contains the app, and Kensa still runs in the degraded mode |
+| A closed, versioned protocol: protobuf frames over a socket pair (planned) | The socket pair has no path and no listener, so nothing else on the machine can connect. A closed set of requests can be reviewed: no request carries an argv, a shell string, a path or an environment variable. One `.proto` file describes both sides, and the [protocol rules](#protocol-rules) keep peers of different versions compatible |
+| Text from other processes is parsed only in the interface (planned) | The helper measures and computes numbers; names, command lines, paths and other users' cgroup paths cross the protocol as bytes, so a parser bug on that text stays inside the sandbox |
+| Administrator actions run one at a time through `pkexec` (planned) | A Flatpak cannot install a polkit policy, so the helper runs `pkexec kensa-helper act <verb> <pid> <start time> [<value>]` for each action, and no root process stays behind. pkexec's prompt keeps the end of a long command line, where the verb and the target stand. An administrator session and a root service, both opt-in, are planned after 1.0 |
+| Releases will come from a signed Flatpak repository on GitHub Pages (planned); no Flathub submission is planned | Both architectures are built by this repository's CI and signed with the project's key. The design keeps a Flathub submission possible: one grant out of the sandbox, a real degraded mode, a manifest that can be written by hand |
+| GPL-3.0-or-later | The license of the projects Kensa takes files from or plans to port code from (Kinefin, KuickShare, Mission Center's magpie, Resources and TuxManager), so copied and ported files keep their terms |
+
+## Helper security rules
+
+The helper is the only code of Kensa outside the sandbox. It is not a boundary against Kensa's own interface, which can already start host commands through the same grant. Its rules matter because the administrator path reuses its code, and because a closed set of requests can be reviewed while a "run this" primitive cannot.
+
+The rules bind every change to `helper/`, to the protocol and to the code of the interface that speaks it. Today the helper has only `--version` and `self-test`, and of these rules only the lints already apply (in `helper/Cargo.toml`).
+
+| Rule | Detail |
+| --- | --- |
+| Closed request set | Only the requests of `protocol/kensa.proto`; anything else is refused with `NotAllowed`. No string from the interface reaches `exec`, `open` or a shell: processes are named by PID and start time, units by names checked against systemd's naming rules, and host tools (`journalctl`, `udevadm`) run from fixed argv templates with validated, typed arguments. Run new task is not a request: the interface runs it through its own `HostCommand`, so the helper never executes what a user typed |
+| Process identity | A process is its PID and its start time (field 22 of `/proc/<pid>/stat`). The helper opens a pidfd first (`pidfd_open`), then reads and compares the start time, then acts through the pidfd (`pidfd_send_signal`). For calls with no pidfd variant (`setpriority`, `sched_setaffinity`, `ioprio_set`) it acts by PID and then checks through the pidfd that the process is still alive, answering `IdentityChanged` otherwise |
+| No pidfd, no action | Without `pidfd_open` (Linux before 5.3) every action is refused with `Unsupported`; there is no fallback to bare PIDs |
+| Protected processes | PID 1, PID 2, kernel threads, the helper and its children, and every process in Kensa's own scope (`app-flatpak-io.github.the_beper.kensa-*.scope`) are refused with `Protected` |
+| Bounds | Frames are capped at 64 KiB toward the helper and 16 MiB from it, both announced in `Hello`; a larger length prefix closes the connection, and every decoder on both sides allocates within the frame it reads. A `cmdline` is cut at 32 KiB, and environments, maps and tool output have a cap per part |
+| Deadlines | Every request has one: 5 s for D-Bus calls, 10 s for host tools, and none while an authorisation prompt is open, which the user can cancel. Reads that can block (a process stuck in the kernel, a dead network mount) run off the sampling thread with a deadline of their own |
+| Allow lists | Signals TERM, KILL, STOP, CONT, HUP, INT, USR1 and USR2; nice from -20 to 19; affinity within the possible CPUs; I/O classes and levels within range; unit names by systemd's rules |
+| Text from other users | `comm`, `cmdline`, the `exe` target, environments, maps, fd targets and other users' cgroup paths cross the protocol as bytes and are parsed only in the interface, and so is the JSON of host tools and services (journal entries, userdb records). The interface shows such text as plain text only; `tests/test_qml_text_sources.cpp` keeps rich-text properties to translated literals |
+| Errors | A closed enum (`NoSuchProcess`, `IdentityChanged`, `Protected`, `PermissionDenied`, `NotAllowed`, `Timeout`, `Cancelled`, `Unsupported`, `HelperGone`) that the interface maps to translated text. No string from the helper is ever shown to the user; details go to the log |
+| Root mode | `act <verb> <pid> <start time> [<value>]` takes integers at fixed positions only, reads only the numeric fields of `stat`, checks the identity again as root, refuses PID 1, PID 2 and kernel threads, ignores the environment, refuses `--root`, acts once and exits. The helper gives `pkexec` the path the interface passed only after checking that it is the same file as the running helper |
+| Start | The helper closes fd 4 (its own file) at once, sets its process name, and drops `LD_PRELOAD` and `LD_LIBRARY_PATH` before it starts any host tool |
+| Panics | Parsers return errors. Clippy's `unwrap_used`, `expect_used` and `indexing_slicing` are denied, and the `helper` profile the Flatpak builds with has `panic = "abort"`, so a panic that slips through ends the helper and the restart path takes over |
+| `unsafe` | Forbidden in the whole crate for now. When the raw system calls arrive (`pidfd_open`, `pidfd_send_signal`, `ioprio_set` and the others without a safe wrapper), they live in one `sys` module, each `unsafe` block with a `// SAFETY:` comment, and `unsafe` stays forbidden everywhere else |
+| Libraries | The standard library, and later `zbus`, `prost` and `libc` with only the features they need; any other crate needs a reason in review. No NSS and no `dlopen`: the helper reads `/etc/passwd` and asks the userdb socket for user names |
+| Hardware | The helper never wakes a runtime-suspended GPU: it reads the device's `power/runtime_status` before any other file of it |
+| Files | The helper writes only the `Hidden=true` autostart copies the user asks for, and keeps no state on the host, so nothing of it outlives an uninstall |
+| Documentation | A change of the boundary updates this page and [SECURITY.md](../SECURITY.md) in the same change |
+
+## Protocol rules
+
+`protocol/kensa.proto` (planned) is the only description of the contract between the two programs. `prost-build` generates the Rust side and `qt_add_protobuf` the C++ side, both with the SDK's `protoc`, and no generated code is committed.
+
+| Rule | Detail |
+| --- | --- |
+| Framing | A 4-byte little-endian length, then one protobuf `Envelope`: a `oneof` of `Hello`, `Configure`, `Sample`, `Ack`, `Request`, `Reply` and `Event` |
+| Package | `kensa.v1`; a change that breaks the wire creates `kensa.v2` and raises the major version in `Hello` |
+| Field numbers | Never reused or retyped; a removed field becomes `reserved` |
+| Additions | Raise the minor version; an older peer skips the fields it does not know |
+| Golden frames | `protocol/golden/` holds frames recorded from fixtures, each with a text rendering. Rust tests write them only when asked and C++ tests decode them, so a schema change fails both sides until the frames are regenerated on purpose |
+| Shared values | Values both sides need, such as the frame caps and the deadlines, travel in `Hello`, never as constants repeated in two languages |
+| One build | The helper started for a run comes from the same deploy as the interface, and `Hello` carries its build; a mismatch is a bug and is shown as one |
+
+## Code map
+
+What exists today:
+
+| Path | Content |
+| --- | --- |
+| `src/main.cpp` | The entry point: `QApplication` with the `org.kde.desktop` style unless another is set, `KAboutData`, the translation domain `kensa`, the single instance (`KDBusService::Unique`), then `Main` from the QML module `org.kde.kensa`; it also takes the PNG renders of `build/dev-run.sh --shots=` |
+| `src/qml/` | `Main.qml`, the window with a placeholder page, built into the static library `kensa_ui` |
+| `helper/` | The Rust package `kensa-helper`, the one member of the Cargo workspace at the root: `--version`, and `self-test`, which prints `key=value` lines (architecture, kernel release, whether it runs in a Flatpak sandbox, the PIDs it sees, cgroup v2) |
+| `tests/` | The UI harness `UiHarness.h` (the real `Main` offscreen, where any Qt warning fails the test), `test_ui_shell.cpp`, `test_qml_text_sources.cpp`, `shell_smoke.py` (the binary started offscreen), `test_repo_consistency.py` (repository rules) and `tooling/` (tests of the build and CI scripts) |
+| `build/` | The build image and its wrapper, the checks, the Flatpak manifest and scripts, the CI helpers, listed in [CONTRIBUTING.md](../CONTRIBUTING.md#repository-layout) |
+| `po/`, `scripts/po.py` | The gettext catalogs (English and Italian) and their tooling |
+| `data/` | The desktop file, the AppStream metainfo and the icons |
+
+Planned:
+
+| Path | Content |
+| --- | --- |
+| `protocol/` | `kensa.proto`, the golden frames and the field-number check |
+| `helper/src/` | The collectors (processes, system, disks, network, GPU, sensors, apps, users), the actions, the D-Bus client, the `sys` module, and the modes `serve`, `act` and `capture` |
+| `src/core/` | The static library `kensa_core`: the start and supervision of the helper (`HostLauncher`), the protocol client (`HelperClient`), the process and history stores |
+| `src/models/` | The tree and table models of processes, services, users and startup apps, and the sort proxy |
+| `src/integration/` | The Plasma integrations (KWin windows, the global shortcut, the tray), notifications, the update monitor |
+| `tests/fixtures/`, `tests/fakes/` | Recorded `/proc` and `/sys` trees of real machines, hostile input, and fakes of the Flatpak portal and of the helper |
+
+## Deliberate exceptions to the KDE HIG
+
+The [KDE HIG](https://develop.kde.org/hig/) is followed. This section is the only owner of the deliberate exceptions: each one gets a row with its reason in the same change that adds it. There is none yet.
+
+## Known limitations
+
+These follow from the design and apply as the features arrive.
+
+| Limitation | Detail |
+| --- | --- |
+| Process actions need Linux 5.3 or later | They act through pidfds, and are refused without `pidfd_open` |
+| App grouping needs cgroup v2 | Without it, processes show as a flat list |
+| systemd is optional | Without it there are no Services page, no sessions and no App history |
+| Administrator actions ask for the password every time | A Flatpak cannot install a polkit policy, so each action on another user's process is its own `pkexec` prompt |
+| Window titles, Switch to and Not responding need Plasma | They use KWin's D-Bus interface; on other desktops these actions are hidden and the core pages work |
+| No host data without the Flatpak grant | The degraded mode has no processes, apps, services, users, startup apps, app history or actions |
+| Not yet run on aarch64 | CI is set up to build and test aarch64 on native runners; the aarch64 build has not run yet, and no aarch64 machine has run Kensa |
+| NVIDIA and Intel GPUs will be checked against recorded data only | Until such hardware is at hand, their code paths will be tested with fixtures alone |

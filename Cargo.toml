@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[workspace]
+members = ["helper"]
+resolver = "3"
+
+# The helper shipped in the Flatpak, built for <arch>-unknown-linux-musl
+[profile.helper]
+inherits = "release"
+lto = "fat"
+opt-level = "s"
+panic = "abort"
+strip = true

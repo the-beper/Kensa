@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# LLVM with Qt-like knobs (4-space indent, function braces on their own line, other braces attached, operators leading continuation lines), spelled out because the build image's clang-format has no Qt preset; build/check.sh fails on drift
+BasedOnStyle: LLVM
+IndentWidth: 4
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+BreakBeforeBinaryOperators: NonAssignment
+ReflowComments: Never
+ColumnLimit: 100
+Standard: c++20
+
+SortIncludes: CaseSensitive
+IncludeCategories:
+  # Qt public headers
+  - Regex: '<(Q[A-Za-z]|qt[a-z])'
+    Priority: 1
+  # KDE Frameworks
+  - Regex: '<(K[A-Za-z]|klocalized[a-z_]*\.h)'
+    Priority: 2
+  # Kensa's own headers, always included with quotes
+  - Regex: '^"'
+    Priority: 3
+
+PointerAlignment: Right
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortCaseLabelsOnASingleLine: false

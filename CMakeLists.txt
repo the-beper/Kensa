@@ -1,0 +1,93 @@
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+# KDE Frameworks 6.32's own minimum
+cmake_minimum_required(VERSION 3.30)
+project(kensa VERSION 0.0.1 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_AUTOMOC ON)
+
+find_package(ECM 6.32.0 REQUIRED NO_MODULE)
+set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
+include(KDEInstallDirs6)
+include(KDECMakeSettings)
+include(KDECompilerSettings NO_POLICY_SCOPE)
+
+# The minimums are what the KDE runtime 6.11 ships; they rise when a feature needs a newer release
+find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Widgets Quick Qml QuickControls2 DBus)
+find_package(KF6 6.32 REQUIRED COMPONENTS CoreAddons I18n DBusAddons IconThemes Kirigami)
+qt_standard_project_setup(REQUIRES 6.11)
+# The QML files are flattened with resource aliases, so there is no extra directory whose qmldir the new behaviour of this policy would generate; set after the setup call, which turns on the policies of the Qt it requires
+qt_policy(SET QTP0004 OLD)
+
+# The QML module lives in a static library of its own so that the UI tests can import it like the application does
+foreach(page Main)
+    set_source_files_properties(src/qml/${page}.qml PROPERTIES QT_RESOURCE_ALIAS ${page}.qml)
+endforeach()
+qt_add_library(kensa_ui STATIC)
+qt_add_qml_module(kensa_ui
+    URI org.kde.kensa
+    VERSION 1.0
+    # The import path of the build tree is its root: Qt wants the module's own folder to end in its URI
+    OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/org/kde/kensa
+    QML_FILES
+        src/qml/Main.qml
+)
+target_link_libraries(kensa_ui PUBLIC
+    Qt6::Gui Qt6::Quick Qt6::Qml Qt6::QuickControls2
+    KF6::I18n KF6::I18nQml
+)
+
+add_executable(kensa src/main.cpp)
+target_link_libraries(kensa PRIVATE
+    kensa_ui kensa_uiplugin
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Quick Qt6::Qml Qt6::QuickControls2 Qt6::DBus
+    KF6::CoreAddons KF6::I18n KF6::I18nQml KF6::DBusAddons KF6::IconThemes
+)
+target_compile_definitions(kensa PRIVATE KENSA_VERSION="${PROJECT_VERSION}" TRANSLATION_DOMAIN="kensa")
+
+# po/ is flat (<language>.po), while ki18n_install expects <language>/<domain>.po and would install the catalogs under the wrong names: compile each one to <locale>/<language>/LC_MESSAGES/kensa.mo instead
+find_package(Gettext REQUIRED)
+# A language added to po/LINGUAS reconfigures the build; blank lines are not languages
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS po/LINGUAS)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/po/LINGUAS" KENSA_LANGUAGES REGEX "[^ \t]")
+set(KENSA_MO_FILES)
+foreach(language IN LISTS KENSA_LANGUAGES)
+    set(po_file "${CMAKE_CURRENT_SOURCE_DIR}/po/${language}.po")
+    set(mo_file "${CMAKE_CURRENT_BINARY_DIR}/locale/${language}/kensa.mo")
+    add_custom_command(
+        OUTPUT "${mo_file}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/locale/${language}"
+        COMMAND ${GETTEXT_MSGFMT_EXECUTABLE} -c -o "${mo_file}" "${po_file}"
+        DEPENDS "${po_file}"
+        COMMENT "Compiling the ${language} translation"
+        VERBATIM
+    )
+    install(FILES "${mo_file}" DESTINATION "${KDE_INSTALL_LOCALEDIR}/${language}/LC_MESSAGES")
+    list(APPEND KENSA_MO_FILES "${mo_file}")
+endforeach()
+add_custom_target(kensa-translations ALL DEPENDS ${KENSA_MO_FILES})
+
+install(TARGETS kensa ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})
+install(FILES data/io.github.the_beper.kensa.desktop DESTINATION ${KDE_INSTALL_APPDIR})
+install(FILES data/io.github.the_beper.kensa.metainfo.xml DESTINATION ${KDE_INSTALL_METAINFODIR})
+install(DIRECTORY data/icons/hicolor DESTINATION ${KDE_INSTALL_ICONDIR})
+
+include(CTest)
+if(BUILD_TESTING)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    # Included by path because CMAKE_MODULE_PATH holds only ECM's directories
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/KensaTests.cmake)
+
+    # The UI tests, one executable per area on the shared harness tests/UiHarness.h
+    set(ui_test_libs kensa_ui kensa_uiplugin Qt6::Test Qt6::Gui Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Qml KF6::I18n KF6::I18nQml KF6::IconThemes)
+    kensa_add_test(ui_shell OFFSCREEN I18N LIBS ${ui_test_libs})
+
+    kensa_add_test(qml_text_sources SOURCE_DIR LIBS Qt6::Test)
+
+    add_test(NAME shell_smoke
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/shell_smoke.py $<TARGET_FILE:kensa>)
+endif()

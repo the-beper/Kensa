@@ -1,0 +1,51 @@
+# English catalog of Kensa
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+msgid ""
+msgstr ""
+"Project-Id-Version: kensa\n"
+"Report-Msgid-Bugs-To: https://github.com/the-beper/Kensa/issues\n"
+"POT-Creation-Date: 2026-12-05 17:23+0000\n"
+"PO-Revision-Date: 2026-12-05 16:34+0000\n"
+"Last-Translator: Kensa contributors\n"
+"Language-Team: English\n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: src/main.cpp
+msgctxt "@info"
+msgid "Task manager and system monitor for KDE Plasma"
+msgstr "Task manager and system monitor for KDE Plasma"
+
+#: src/main.cpp
+msgctxt "@title:window"
+msgid "Cannot Start Kensa"
+msgstr "Cannot Start Kensa"
+
+#: src/main.cpp
+msgctxt "@info"
+msgid "The Kensa interface could not be loaded"
+msgstr "The Kensa interface could not be loaded"
+
+#: src/main.cpp
+msgctxt "@info %1 is the address of the issue tracker"
+msgid "Reinstall Kensa, and if the problem remains, report it at %1"
+msgstr "Reinstall Kensa, and if the problem remains, report it at %1"
+
+#: src/qml/Main.qml
+msgctxt "@title:window"
+msgid "Kensa"
+msgstr "Kensa"
+
+#: src/qml/Main.qml
+msgctxt "@title the application name, shown above its description"
+msgid "Kensa"
+msgstr "Kensa"
+
+#: src/qml/Main.qml
+msgctxt "@info"
+msgid "Task manager and system monitor, in early development"
+msgstr "Task manager and system monitor, in early development"

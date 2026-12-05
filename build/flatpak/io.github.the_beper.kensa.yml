@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+app-id: io.github.the_beper.kensa
+runtime: org.kde.Platform
+runtime-version: "6.11"
+sdk: org.kde.Sdk
+# The helper's compiler: runtime-pins.conf pins the extension, and rust-toolchain.toml and the rust-std archives below follow its rustc
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: kensa
+# A standalone .flatpak bundle carries no separate locale extension: keep every catalog in /app/share/locale so the installed app is translated
+separate-locales: false
+# The reviewed grants: build/release/verify_flatpak_permissions.py holds the same list and SECURITY.md the reasons
+finish-args:
+  # The window on a Wayland session
+  - --socket=wayland
+  # The window on an X11 session, used only where no Wayland socket exists
+  - --socket=fallback-x11
+  # The X11 shared memory extension, which the X11 fallback needs
+  - --share=ipc
+  # GPU rendering of the Qt Quick scene and its graphs
+  - --device=dri
+  # Single instance (KDBusService) owns io.github.the_beper.kensa: Flatpak lets an app own its id without a grant, and Flathub's linter refuses one
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /lib/cmake
+  - '*.a'
+  - '*.la'
+  - /share/man
+  - /share/doc
+modules:
+  # A static musl binary, so that it runs on any host: the extension ships only the gnu std, so the musl std of the same rustc comes from its archive in a sysroot of its own, and build scripts keep the extension's std
+  - name: kensa-helper
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/kensa-helper/cargo
+    build-commands:
+      - |
+        set -e
+        target=$(uname -m)-unknown-linux-musl
+        mkdir -p sysroot/lib/rustlib
+        cp -a "rust-std/rust-std-$target/lib/rustlib/$target" sysroot/lib/rustlib/
+        flags="--sysroot=$PWD/sysroot"
+        if [ "$(uname -m)" = aarch64 ]; then flags="$flags -C link-arg=-Wl,-z,max-page-size=65536"; fi
+        env "CARGO_TARGET_$(echo "$target" | tr a-z- A-Z_)_RUSTFLAGS=$flags" cargo build --offline --locked --profile helper --target "$target" -p kensa-helper
+        install -Dm755 "target/$target/helper/kensa-helper" /app/libexec/kensa-helper
+    sources:
+      - type: archive
+        url: https://static.rust-lang.org/dist/2026-09-03/rust-std-1.98.1-x86_64-unknown-linux-musl.tar.xz
+        sha256: bd9f35880de21dab0e387e84009c00001ae7836a4ba565cb16823f13f75f325f
+        dest: rust-std
+        only-arches: [x86_64]
+      - type: archive
+        url: https://static.rust-lang.org/dist/2026-09-03/rust-std-1.98.1-aarch64-unknown-linux-musl.tar.xz
+        sha256: 7e0ad2e67817f224b7a6331e48d6397303fc050edaccf81784ed786ffddc884a
+        dest: rust-std
+        only-arches: [aarch64]
+      # Local, CI and release builds compile the checked-out tree, as build-flatpak.sh copies it: the files git tracks or would track
+      - type: dir
+        path: ../..
+        skip: [.git, target, dist]
+
+  - name: kensa
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_TESTING=OFF
+    sources:
+      - type: dir
+        path: ../..
+        skip: [.git, target, dist]

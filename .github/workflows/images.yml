@@ -1,0 +1,123 @@
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Images
+
+on:
+  workflow_call:
+  schedule:
+    - cron: "17 4 * * 1" # weekly, to pick up Fedora updates
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Two runs on main (two quick pushes, or a push and the weekly run) push the same tags: each image and the index wait for the older run's, so the newer commit's push lands last. A queued run gives way to a newer one
+jobs:
+  build:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    concurrency:
+      group: images-${{ github.ref }}-${{ matrix.image }}-${{ matrix.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    # Each kensa-flatpak leg sets only the output of its own arch, and an output a leg leaves empty does not replace the other's: flatpak-index joins the two
+    outputs:
+      flatpak_amd64: ${{ steps.leg.outputs.amd64 }}
+      flatpak_arm64: ${{ steps.leg.outputs.arm64 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: kensa-build
+            file: build/Containerfile
+            context: build
+            tag: fedora45
+            runner: ubuntu-24.04
+          # kensa-flatpak is built natively on each arch, under a tag of its own: flatpak-index pushes the index of the two
+          - image: kensa-flatpak
+            file: build/flatpak/Containerfile
+            context: build/flatpak
+            tag: fedora45-amd64
+            runner: ubuntu-24.04
+            arch: amd64
+          - image: kensa-flatpak
+            file: build/flatpak/Containerfile
+            context: build/flatpak
+            tag: fedora45-arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Only main publishes: CI builds in these images, and workflow_dispatch can start this from any branch. Other refs build the image (a broken Containerfile still shows) and push nothing
+      - if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          pull: true
+          push: ${{ github.ref == 'refs/heads/main' }}
+          tags: ghcr.io/the-beper/${{ matrix.image }}:${{ matrix.tag }}
+
+      # After reviewing this run, pin the digests in a reviewed commit: the 64 hex digits of the kensa-flatpak:fedora45 index that flatpak-index writes (not those of the image of one arch) go in flatpak_image_sha256 in build/flatpak/runtime-pins.conf, which the flatpak job of ci.yml pulls through build/release/pull-pinned-image.sh, and the whole kensa-build:fedora45 digest goes in the container image of the check and gates jobs of ci.yml
+      - name: Digest
+        if: github.ref == 'refs/heads/main'
+        env:
+          IMAGE: ghcr.io/the-beper/${{ matrix.image }}:${{ matrix.tag }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "$IMAGE@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
+      - id: leg
+        if: github.ref == 'refs/heads/main' && matrix.image == 'kensa-flatpak'
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "$ARCH=$DIGEST" >> "$GITHUB_OUTPUT"
+
+  # One digest for both arches: podman pulls the image of its host's arch from the index, so runtime-pins.conf keeps one flatpak_image_sha256. imagetools only writes manifests to the registry: no emulation, and Buildx is on the runner image
+  flatpak-index:
+    needs: build
+    # Also when the kensa-build image failed: the step refuses a missing kensa-flatpak leg itself
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: images-${{ github.ref }}-flatpak-index
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Join the kensa-flatpak images in one index
+        env:
+          IMAGE: ghcr.io/the-beper/kensa-flatpak
+          TAG: fedora45
+          AMD64: ${{ needs.build.outputs.flatpak_amd64 }}
+          ARM64: ${{ needs.build.outputs.flatpak_arm64 }}
+        run: |
+          for digest in "$AMD64" "$ARM64"; do
+            [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "a kensa-flatpak leg pushed no image: '$digest'" >&2; exit 1; }
+          done
+          docker buildx imagetools create --tag "$IMAGE:$TAG" "$IMAGE@$AMD64" "$IMAGE@$ARM64"
+          index=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{json .Manifest}}')
+          # Attestation manifests, if any, have the platform unknown/unknown
+          arches=$(jq -c '[.manifests[] | select(.platform.os == "linux") | .platform.architecture] | sort' <<< "$index")
+          [ "$arches" = '["amd64","arm64"]' ] || { echo "the index has the arches $arches, not amd64 and arm64" >&2; exit 1; }
+          echo "$IMAGE:$TAG@$(jq -r .digest <<< "$index")" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Bug report
+description: Something does not work as expected
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you got.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Kensa version
+      description: "`flatpak info io.github.the_beper.kensa` shows it; for a build from source, give the commit."
+      placeholder: "X.Y.Z"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Distribution, desktop and its version, kernel version, CPU and GPU vendors, Flatpak version.
+      placeholder: "Fedora 45, Plasma 6.8, Linux 7.0, Intel CPU, NVIDIA GPU, Flatpak 1.16"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log output
+      description: "Optional. The terminal output of `flatpak run io.github.the_beper.kensa` around the problem. It can name processes, command lines and users of your computer: remove what you do not want to publish."
+      render: shell

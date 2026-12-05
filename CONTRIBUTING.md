@@ -1,0 +1,214 @@
+<!--
+SPDX-FileCopyrightText: 2026 Kensa contributors
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
+# Contributing to Kensa
+
+This page covers building, checking and packaging Kensa, and the working rules. The [architecture overview](docs/architecture.md) explains the design and maps the code. Issues and pull requests are welcome; for anything larger than a small fix, open an issue first to agree on the approach.
+
+## Contents
+
+- [Repository layout](#repository-layout)
+- [Building](#building)
+- [Checks](#checks)
+- [UI tests](#ui-tests)
+- [Flatpak](#flatpak)
+- [Translations](#translations)
+- [How to work here](#how-to-work-here)
+
+## Repository layout
+
+| Path | Content |
+| --- | --- |
+| `src/` | The C++ and QML app `kensa` (Qt 6.11, KDE Frameworks 6.32, Kirigami): `main.cpp`, and `qml/`, built into the static library `kensa_ui` with the QML module `org.kde.kensa` |
+| `helper/` | The Rust program `kensa-helper`, the one package of the Cargo workspace at the root (`Cargo.toml`, `Cargo.lock`, and `rust-toolchain.toml`, which names the one Rust toolchain) |
+| `tests/` | The C++ tests on the UI harness `UiHarness.h`, `shell_smoke.py`, the repository rules in `test_repo_consistency.py`, and `tooling/`, the Python tests of the build and CI scripts |
+| `cmake/` | `KensaTests.cmake`, the function that registers the C++ tests |
+| `build/Containerfile` | The build image: Fedora 45 with Qt 6, KDE Frameworks 6, ECM, gettext, the Rust toolchain of `rust-toolchain.toml` and the lint tools |
+| `build/build-env.sh` | Runs any command in that image: the only supported way to build and check locally |
+| `build/check.sh` | Every automated check, in two phases (gates, build) |
+| `build/dev-run.sh`, `build/dev.Containerfile` | Runs the development build on the desktop, or renders the window into PNG files |
+| `build/stress.sh` | Repeats tests to find the ones that fail now and then |
+| `build/flatpak/` | The Flatpak image (`Containerfile`), the manifest (`io.github.the_beper.kensa.yml`), the runtime pins (`runtime-pins.conf`), and the build, smoke-test and lint scripts |
+| `build/ci/`, `build/release/` | The CI path selection and cache pruning; pulling a pinned image, and the gates of the Flatpak grants, the runtime pins and the action pins |
+| `data/` | The desktop file, the AppStream metainfo and the icons (`icons/hicolor`: the scalable SVG, the symbolic icon and the 16, 22, 128 and 256 px PNG renders; `icons/sources`: the 16 and 22 px SVGs drawn on whole pixels, which are not installed) |
+| `po/`, `scripts/po.py` | The gettext catalogs and their tooling |
+| `docs/` | The architecture overview |
+| `REUSE.toml`, `LICENSES/` | The copyright and license of every file, and the license texts |
+
+The PNG icons are renders of the SVGs, committed because no build step draws them: the 16 and 22 px ones from `data/icons/sources/`, the 128 and 256 px ones from the scalable icon. After changing an icon SVG, render them again with librsvg in a throw-away container (the build image has no SVG renderer):
+
+```sh
+podman run --rm --security-opt label=disable -v "$PWD/data/icons:/icons" registry.fedoraproject.org/fedora:45 sh -c '
+    dnf -y -q install librsvg2-tools && cd /icons &&
+    rsvg-convert -w 16 -h 16 -o hicolor/16x16/apps/io.github.the_beper.kensa.png sources/io.github.the_beper.kensa-16.svg &&
+    rsvg-convert -w 22 -h 22 -o hicolor/22x22/apps/io.github.the_beper.kensa.png sources/io.github.the_beper.kensa-22.svg &&
+    for n in 128 256; do rsvg-convert -w $n -h $n -o hicolor/${n}x$n/apps/io.github.the_beper.kensa.png hicolor/scalable/apps/io.github.the_beper.kensa.svg; done'
+```
+
+## Building
+
+Everything builds in the build image, so nothing is installed on the host. `build/build-env.sh <command>` runs a command in a rootless podman container of that image (built from `build/Containerfile` on first use; `KENSA_BUILD_IMAGE` names another image), with the checkout at its own path and the podman volume `kensa-buildtmp` mounted at `/buildtmp`. Inside, `QT_QPA_PLATFORM=offscreen` is set, and the Cargo home and the caches live in the volume, never in the checkout or in the host's `~/.cargo` and `~/.rustup`. The wrapper passes `CMAKE_BUILD_PARALLEL_LEVEL`, `CARGO_BUILD_JOBS` and `CTEST_PARALLEL_LEVEL` into the container: set them to keep the jobs below the number of cores while you use the machine.
+
+Build trees live in the volume, one set per checkout under `/buildtmp/<checkout directory name>/` ([How to work here](#how-to-work-here)). For a checkout in a directory named `Kensa`:
+
+```sh
+build/build-env.sh cmake -S . -B /buildtmp/Kensa/dev -G Ninja -DBUILD_TESTING=ON
+build/build-env.sh cmake --build /buildtmp/Kensa/dev
+build/build-env.sh ctest --test-dir /buildtmp/Kensa/dev --output-on-failure -j 4
+```
+
+A C++ test is one `kensa_add_test(<name> ... LIBS <libraries>)` call in `CMakeLists.txt`: it builds `tests/test_<name>.cpp` as `test_<name>` and registers the CTest test `<name>`; the options of the function are in `cmake/KensaTests.cmake`. `tests/shell_smoke.py`, which starts the built `kensa` offscreen and fails on any QML problem, is a CTest test too.
+
+The Rust side builds with Cargo in the same container:
+
+```sh
+build/build-env.sh cargo build
+build/build-env.sh cargo test
+build/build-env.sh cargo run -p kensa-helper -- self-test
+```
+
+The image carries the toolchain that `rust-toolchain.toml` names: the rustc of the Flatpak's rust-stable extension (1.98.1), with Clippy, rustfmt and the musl targets of both architectures, so development, CI and the Flatpak use one compiler. A development build is for the host's gnu target. The Flatpak builds the static `<arch>-unknown-linux-musl` binary with the `helper` profile of the root `Cargo.toml` (fat LTO, `opt-level = "s"`, `panic = "abort"`, stripped). Cargo and CMake do not call each other.
+
+`build/dev-run.sh` builds the development tree and runs `kensa` from the development image (`build/dev.Containerfile`: the build image plus the Breeze style and the KDE platform theme) on the desktop's Wayland session, with its data on a tmpfs, so nothing outlives the run and the installed Flatpak's data is untouched. With `--shots=` it renders the window offscreen into PNG files under `tmp/shots` instead, for a review of the look. It is not the Flatpak: the container has its own PID namespace, a private session bus and no portals.
+
+After a change of `build/Containerfile`, remove the local image (`podman rmi localhost/kensa-build:fedora45`) so that `build-env.sh` builds it again on its next run.
+
+## Checks
+
+Run the whole suite before proposing a change:
+
+```sh
+build/build-env.sh build/check.sh          # both phases, the gates first
+build/build-env.sh build/check.sh gates    # only what needs no build
+build/build-env.sh build/check.sh build    # only the builds, the tests and qmllint
+```
+
+CI runs the same script, and a new check goes there.
+
+| Phase | Step | What runs |
+| --- | --- | --- |
+| gates | C++ format | `clang-format --dry-run -Werror` on the `.cpp` and `.h` files of `src/` and `tests/` |
+| gates | cppcheck | One `cppcheck --enable=style` run, where any finding fails (the table below) |
+| gates | Rust format | `cargo fmt --all --check` |
+| gates | Metainfo and desktop file | `xmllint`, `appstreamcli validate --no-net`, `desktop-file-validate` |
+| gates | Translations | `po/extract.sh --check`, `scripts/po.py status --strict`, and `msgfmt -c` on the catalog of every language in `po/LINGUAS` ([Translations](#translations)) |
+| gates | Python tests | `unittest` discovery in `scripts/`, `tests/` and `tests/tooling/` |
+| gates | REUSE | `reuse lint`: every file has a copyright and a license, and every license used has its text in `LICENSES/` |
+| gates | Static lint | ShellCheck, actionlint and zizmor (offline), at the versions the image pins |
+| gates | Flatpak pins | The pinned runtime, SDK and rust-stable extension of `build/flatpak/runtime-pins.conf` agree with the manifest |
+| build | Clippy | `cargo clippy --locked --all-targets --all-features -- -D warnings` |
+| build | Rust tests | `cargo test --locked --all-features` |
+| build | Build and tests | CMake and Ninja with `BUILD_TESTING=ON` in the checkout's build tree, then ctest with fewer jobs than cores |
+| build | qmllint | Every `src/qml/*.qml` must be registered in `CMakeLists.txt`, then the `kensa_ui_qmllint` target; `src/.qmllint.ini` makes any warning fail it |
+
+CI (`.github/workflows/ci.yml`) runs the two phases as the `gates` and `check` jobs side by side in the build image, and the `flatpak` job on both architectures ([Flatpak](#flatpak)). The `changes` job skips what a pull request cannot affect (a change of prose alone runs only `gates`, which checks its links), and the final `required` job is green only when every job that had to run passed, so it is the one check to require. CI sets `KENSA_TEST_TIMEOUT_SCALE=3` ([UI tests](#ui-tests)).
+
+cppcheck runs once with `--enable=style`, which also covers the warning, performance and portability findings. A false positive gets an inline `// cppcheck-suppress <id> ; <reason>` on the line before it. Only these ids are switched off, for the whole tree or for `tests/`, because their findings are almost always false positives or a matter of taste; a new one goes in this table and in `build/check.sh`, and `test_repo_consistency` checks that the two match:
+
+| Id | Where | Why it is off |
+| --- | --- | --- |
+| `returnByReference` | everywhere | Qt's value getters return by value on purpose (implicit sharing) |
+| `unusedStructMember` | everywhere | each header is checked on its own, without the `.cpp` files that use its members |
+| `useStlAlgorithm` | everywhere | a plain loop reads as well as `std::find_if` or `std::all_of` |
+| `shadowFunction` | everywhere | an argument named after a getter (`state` and `state()`) is the Qt convention |
+| `functionStatic` | everywhere | Qt slots (test slots included) and D-Bus adaptor methods have to stay members |
+| `knownConditionTrueFalse` | everywhere | it does not follow signals, the event loop, output pointers or `#ifdef` |
+| `redundantAssignment`, `unreadVariable` | `tests/` | the fakes of a test read their fields when the next call comes in, which cppcheck does not see |
+
+Code style, beyond what the checks enforce:
+
+- C++ follows `.clang-format` (LLVM with Qt-like knobs): run `build/build-env.sh clang-format -i <files>` before proposing a change, since the gate fails on any drift. QML matches the surrounding code.
+- Rust follows rustfmt's defaults and is Clippy clean with `-D warnings`. Errors are `Result` values with context; `unwrap()` and `expect()` stay out of everything but tests, and `helper/Cargo.toml` denies them, together with indexing that can panic. `unsafe` is forbidden in the helper for now, and a new crate needs a reason in its pull request. The [helper security rules](docs/architecture.md#helper-security-rules) bind every change to `helper/` and to the protocol.
+- Shell scripts are POSIX `sh`, except `build/release/pull-pinned-image.sh` (bash), and clean for the pinned ShellCheck. `.editorconfig` governs the other text files.
+- Python tests use `unittest`, so they run in the image with nothing more installed.
+
+## UI tests
+
+Each area is one file, `tests/test_ui_<area>.cpp`, built as `test_ui_<area>` on the shared harness `tests/UiHarness.h`. The harness loads the real `Main` of the QML module offscreen with the `org.kde.desktop` style and fresh XDG folders for every test, and collects every Qt warning: any warning fails the test. Its list of tolerated warnings stays in step with the one in `tests/shell_smoke.py`, and each entry names its cause in the framework or the build image. Its helpers report layout problems (the page in front not filling the window, a control outside it, text in a page's side padding) and compute the contrast of two colours.
+
+| Area | Covers |
+| --- | --- |
+| `shell` | The window and its placeholder page |
+
+A new area is a file with the same head and tail as the others, one `kensa_add_test(ui_<area> ...)` line in `CMakeLists.txt` and a row in this table.
+
+`KENSA_TEST_TIMEOUT_SCALE` (an integer from 1 to 10, default 1) multiplies every wait of the UI tests. One test function alone: `build/build-env.sh /buildtmp/Kensa/dev/bin/test_ui_shell <function>`.
+
+A new asynchronous or UI test is trusted only after 12 runs out of 12 pass, 6 at a time, under `build/stress.sh`, run in the build container (`build/build-env.sh build/stress.sh ...`; the script's usage names the arguments). Its logs go under the checkout's build tree.
+
+Kirigami and Qt Quick behaviours that are known to break offscreen UI tests:
+
+- Two `Shortcut`s with the same sequence are ambiguous and neither fires, and Kirigami templates register their own. Do not add a probe shortcut on a sequence already in use.
+- A popup with `CloseOnEscape` (the default) blocks the window's shortcuts while it is `visible`. `opened` turns false when the exit transition starts and `visible` when it ends, so wait for `visible` before pressing a key.
+- A `MenuItem` of a closed `Menu` reports `visible` false: open the menu first.
+- Pages outside the viewport are disabled, so a page sliding back in ignores a click for its first frame. Wait until the target is `enabled`, and never click in the middle of a slide.
+- `ScrollablePage` hands the focus to its scroll view after creation, and `forceActiveFocus()` does not take it back.
+
+Debugging:
+
+- The QML is embedded in `kensa_ui`: `touch` an edited `.qml` file before rebuilding, or the old copy runs.
+- Print probes with `fprintf(stderr, …)`: a `qWarning` or `console.warn` lands in the warning list and fails the run.
+- To find which item claims a key, send a fresh `QKeyEvent(QEvent::ShortcutOverride, …)` with `setAccepted(false)` to each item of the focus chain and read `isAccepted()`; an event filter on the window sees the event before delivery, so its flag says nothing. If a key press is delivered at all, the shortcut map found no unambiguous match.
+- Offscreen renders ignore `QT_SCALE_FACTOR`: a scaled or dark render needs the desktop.
+
+## Flatpak
+
+```sh
+build/flatpak/build-flatpak.sh      # dist/Kensa-<arch>.flatpak and dist/flatpak-repo, for the host's arch
+build/flatpak/test-flatpak.sh "dist/Kensa-$(uname -m).flatpak"
+build/flatpak/lint-flatpak.sh       # Flathub's linter on the metainfo and dist/flatpak-repo
+```
+
+The scripts run flatpak-builder and flatpak in throw-away containers of the Flatpak image (`build/flatpak/Containerfile`) and refuse anything but rootless podman. The runtimes and the builder's state live in podman volumes named after `kensa-flatpak`, so nothing is installed on the host. The build compiles a copy of the files that git tracks or would track (`git ls-files --cached --others --exclude-standard`), so ignored folders and the ones `.git/info/exclude` names are never copied into the build. The build installs `org.kde.Sdk//6.11`, `org.kde.Platform//6.11` and `org.freedesktop.Sdk.Extension.rust-stable//25.08` at the commits that `build/flatpak/runtime-pins.conf` records for the host's architecture.
+
+The manifest, `build/flatpak/io.github.the_beper.kensa.yml`, has two modules:
+
+| Module | Build |
+| --- | --- |
+| `kensa-helper` | Cargo, offline, for `<arch>-unknown-linux-musl` with the `helper` profile, against the musl `rust-std` archive of the extension's rustc, an extra source pinned by SHA-256 for each architecture; linked with 64 KiB page alignment on aarch64 and installed as `/app/libexec/kensa-helper` |
+| `kensa` | CMake and Ninja, without the tests |
+
+The `rust-std` archive must be built for exactly the rustc of the pinned extension, or the build fails with E0514. A Rust update therefore moves together the extension's pins, the archive URLs and checksums in the manifest, `rust-toolchain.toml` and the toolchain of the build image.
+
+The manifest grants only `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc` and `--device=dri`, each with a comment that says why. `build/release/verify_flatpak_permissions.py` holds the allowlist the smoke test compares the installed grants with; a new grant changes the manifest, the allowlist and [SECURITY.md](SECURITY.md#sandbox-grants) in the same change.
+
+`test-flatpak.sh` installs the bundle in a throw-away container and checks the version, the exact grants, the icons at every installed size, the start-up offscreen, that a second launch hands over to the first, and the app's data folder. It checks that the helper at `/app/libexec/kensa-helper` is static (no `INTERP` and no `NEEDED` entry) and, on aarch64, aligned to 64 KiB, and runs its `self-test` in the sandbox through `flatpak run --command=`. A real Plasma session is still needed for the look and for anything that involves the desktop.
+
+`lint-flatpak.sh` runs Flathub's `flatpak-builder-lint`, pinned by digest, on the metainfo and on the repository the build exported. Any error fails it, and so does any warning it does not accept. It accepts two findings: `metainfo-missing-screenshots`, because the metainfo gets screenshots only once there are pages worth showing, and `appstream-screenshots-not-mirrored-in-ostree`, because only Flathub's own build mirrors screenshots into the repository. The check that the app id's GitHub URL answers needs the network and the public repository.
+
+CI's `flatpak` job builds, smoke-tests and lints each architecture natively, x86_64 on `ubuntu-24.04` and aarch64 on `ubuntu-24.04-arm`, without emulation. Locally the scripts build for the host's architecture only. To try a bundle on a desktop, install it as a user installation: `flatpak install --user <bundle>`.
+
+## Translations
+
+Every string the user sees is an `i18n()` call in the interface; the helper shows no text. In QML it is `KI18n.i18n()` and its variants (`KI18n.i18nc()`, `KI18n.i18np()`, `KI18n.i18ncp()`) with `import org.kde.ki18n`, backed by `KLocalization::setupLocalizedContext()` in `main.cpp`; the unprefixed root-context functions are not used, because qmllint reports them as unqualified and its warnings fail the check. When a file gets its first translatable string, add it to `po/POTFILES.in` in the same change (the extraction fails otherwise), then regenerate the template and merge it into the catalogs:
+
+```sh
+build/build-env.sh po/extract.sh
+build/build-env.sh python3 scripts/po.py todo     # pending entries, as JSON
+```
+
+Fill the pending entries of `po/it.po`; `po/en.po` repeats the msgid. `po/kensa.pot` is generated and not tracked: never edit it by hand. The gates fail while a catalog misses a string or has a pending or fuzzy entry (`po/extract.sh --check`, `scripts/po.py status --strict`). CMake compiles the catalogs with `msgfmt -c` and installs them for the translation domain `kensa`. A new language is a `po/<language>.po` file and its code in `po/LINGUAS`. The catalogs name the file of each string but not its line, so moving code does not change them.
+
+The desktop file is translated by hand: its `GenericName`, `Comment` and `Keywords` keys have an `[it]` copy in `data/io.github.the_beper.kensa.desktop`, and a new language adds its own there. The metainfo is in English only.
+
+Action labels follow the KDE HIG's ellipsis rule ([Text and labels](https://develop.kde.org/hig/text_and_labels/#ellipses)):
+
+- End a label with `…` (the U+2026 character, never three periods) when the action always needs more input before it completes, such as a dialog, a picker or a confirmation.
+- Leave it off when the action completes at once or only toggles a state.
+- An entry that opens a submenu shows the menu arrow, not an ellipsis.
+- A dialog title repeats the action's wording without the ellipsis (`Run New Task…` opens `Run New Task`).
+
+## How to work here
+
+- Follow the [code of conduct](CODE_OF_CONDUCT.md).
+- Follow the [KDE HIG](https://develop.kde.org/hig/). A deliberate exception gets a row in the [architecture overview](docs/architecture.md#deliberate-exceptions-to-the-kde-hig) in the same change.
+- A change that users or contributors can see updates the docs in the same change: the README, this page, the [architecture overview](docs/architecture.md), [SECURITY.md](SECURITY.md) or [TODO.md](TODO.md). A change of the boundary between the interface and the helper always updates the architecture overview and SECURITY.md.
+- Every new file starts with its SPDX header in the file's comment syntax: `SPDX-FileCopyrightText: 2026 Kensa contributors` and `SPDX-License-Identifier: GPL-3.0-or-later` (CC0-1.0 for the metainfo). Files that cannot carry a comment, such as images, are covered by `REUSE.toml`.
+- A file copied or ported from another project keeps its authors' copyright lines, and gets an annotation in `REUSE.toml` and a row in [THIRD_PARTY.md](THIRD_PARTY.md) with its source and revision. `reuse lint` cannot notice a missing annotation, because the `**` annotation already gives every file Kensa's license. A new license's text goes in `LICENSES/` (`build/build-env.sh reuse download <license id>`).
+- Text that other processes write (names, command lines, paths) is untrusted everywhere: it is shown as plain text only and never parsed on the host ([helper security rules](docs/architecture.md#helper-security-rules)).
+- A change of a Containerfile takes two commits. The first changes the Containerfile; once it is on `main`, the Images workflow builds and pushes `ghcr.io/the-beper/kensa-build:fedora45` and `ghcr.io/the-beper/kensa-flatpak` (an index of the x86_64 and aarch64 images). The second moves the image digests that CI and `build/flatpak/runtime-pins.conf` pin, so that its CI is the first run in the new image. Until the first Images run, the `gates` and `check` jobs use the build image by tag, and the `flatpak` job builds the Flatpak image on its runner.
+- Build trees are per checkout, under `/buildtmp/<checkout directory name>/`, so two worktrees never share one; the compiler cache and the Cargo registry are shared.
+- Comments say only what the code cannot say (a workaround, a constraint of another system, a magic value, two places that must stay in step); they never end with a period, and at most two comment lines stand in a row unless they form a list or a table.
+- Docs and comments are in English, with one line per paragraph (no hard wrapping) and sentence-case headings. A page in `docs/` starts with a Contents list.

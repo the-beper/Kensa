@@ -1,0 +1,118 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Every automated check, the same list locally and in CI; it needs the build image, so run it locally as build/build-env.sh build/check.sh
+set -eu
+cd "$(dirname "$0")/.."
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
+
+usage() {
+    cat >&2 <<'EOF'
+usage: build/check.sh [gates|build]
+
+  gates   the checks that need no build: C++ and Rust format, cppcheck, metainfo and desktop file, translations, Python tests, REUSE, shell scripts, workflows and pins
+  build   Clippy, the Rust tests, the CMake build with its tests, and qmllint
+
+With no argument both phases run, the gates first. CI runs them as two jobs side by side.
+EOF
+    exit 2
+}
+step() { printf '\n== %s\n' "$*"; }
+
+[ "$#" -le 1 ] || usage
+phase=${1:-all}
+case $phase in
+    all | gates | build) ;;
+    *) usage ;;
+esac
+
+# Below the core count, so that a development machine or a runner keeps a core for everything else
+jobs=$(($(nproc) - 1))
+[ "$jobs" -ge 1 ] || jobs=1
+export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-$jobs}" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$jobs}"
+
+if [ "$phase" != build ]; then
+    step "Format (C++)"
+    cpp_sources=$(find src tests \( -name '*.cpp' -o -name '*.h' \))
+    # One path per argument: the word splitting is the point
+    # shellcheck disable=SC2086
+    clang-format --dry-run -Werror $cpp_sources
+
+    step "Static analysis (cppcheck)"
+    # Qt's value getters (implicit sharing) and moc-only macros pass; a verified false positive carries an inline suppression that says why, and CONTRIBUTING.md (Checks) explains the ids switched off here
+    # shellcheck disable=SC2086
+    cppcheck --language=c++ --library=qt --enable=style --inline-suppr --error-exitcode=1 -q -j "$jobs" \
+        --suppress=returnByReference --suppress=unusedStructMember --suppress=useStlAlgorithm \
+        --suppress=shadowFunction --suppress=functionStatic --suppress=knownConditionTrueFalse \
+        '--suppress=redundantAssignment:tests/*' '--suppress=unreadVariable:tests/*' $cpp_sources
+
+    step "Format (Rust)"
+    cargo fmt --all --check
+
+    step "Metainfo and desktop file"
+    xmllint --noout data/*.metainfo.xml
+    appstreamcli validate --no-net data/*.metainfo.xml
+    desktop-file-validate data/io.github.the_beper.kensa.desktop
+
+    step "Translations"
+    po/extract.sh --check
+    python3 scripts/po.py status --strict
+    while read -r l || [ -n "$l" ]; do
+        [ -n "$l" ] || continue
+        msgfmt -c --statistics -o /dev/null "po/$l.po"
+    done < po/LINGUAS
+
+    step "Python tests"
+    python3 -m unittest discover -s scripts -p 'test_*.py' -v
+    python3 -m unittest discover -s tests -p 'test_*.py' -v
+    python3 -m unittest discover -s tests/tooling -p 'test_*.py' -v
+
+    step "REUSE"
+    reuse lint
+
+    step "Shell scripts and workflows"
+    find build scripts po -name '*.sh' -exec shellcheck -x --severity=warning {} +
+    actionlint
+    zizmor --offline --config .github/zizmor.yml .github/workflows
+
+    step "Pins"
+    python3 -I build/release/verify_action_pins.py
+    python3 -I build/release/verify_runtime_pins.py
+    python3 -I build/release/verify_flatpak_permissions.py
+fi
+
+if [ "$phase" != gates ]; then
+    step "Clippy"
+    cargo clippy --locked --all-targets --all-features -- -D warnings
+
+    step "Rust tests"
+    cargo test --locked --all-features
+
+    step "Build and tests"
+    # One build tree per checkout, so that worktrees never share one; build/stress.sh runs the tests of this tree
+    bdir=/buildtmp/$(basename "$PWD")/check
+    set --
+    if command -v ccache >/dev/null 2>&1; then
+        export CCACHE_DIR="${CCACHE_DIR:-/buildtmp/ccache}"
+        set -- -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+    fi
+    cmake -S . -B "$bdir" -G Ninja -DBUILD_TESTING=ON "$@"
+    if command -v ccache >/dev/null 2>&1; then ccache -z >/dev/null; fi
+    cmake --build "$bdir"
+    if command -v ccache >/dev/null 2>&1; then ccache -s; fi
+    tests=${CTEST_PARALLEL_LEVEL:-$jobs}
+    if ! ctest --test-dir "$bdir" --output-on-failure --timeout 900 -j "$tests"; then
+        [ -n "${CI:-}" ] || exit 1
+        echo "::warning::Tests failed and are rerun once: a test that passes now is a flake to fix"
+        ctest --test-dir "$bdir" --rerun-failed --no-tests=error --output-on-failure --timeout 900 -j "$tests"
+    fi
+
+    step "qmllint"
+    qml_sources=$(find src/qml -name '*.qml' 2>/dev/null || true)
+    [ -n "$qml_sources" ] || { echo "no QML source files found" >&2; exit 1; }
+    # qmllint sees only the files the QML module lists: an unregistered file would be skipped without a word
+    for qml in $qml_sources; do
+        grep -q "$qml" CMakeLists.txt || { echo "$qml is not registered in CMakeLists.txt" >&2; exit 1; }
+    done
+    cmake --build "$bdir" --target kensa_ui_qmllint
+fi

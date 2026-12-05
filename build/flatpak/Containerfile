@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+FROM registry.fedoraproject.org/fedora:45
+
+# The Flatpak builder and the smoke test run here, which the scripts start with rootless podman on the host. Python 3 checks the installed bundle's grants against the reviewed list, `binutils` has the readelf of the helper's checks and `diffutils` the cmp of the icon checks
+RUN dnf install -y --setopt=install_weak_deps=False \
+        flatpak flatpak-builder ostree squashfs-tools curl git dbus-daemon python3 diffutils binutils \
+    && dnf clean all
+
+# Links the ghcr.io package to the repository, so the workflows can pull it with GITHUB_TOKEN
+LABEL org.opencontainers.image.source="https://github.com/the-beper/Kensa"

@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "kensa-helper"
+version = "0.0.1"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Host helper of the Kensa task manager"
+repository = "https://github.com/the-beper/Kensa"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"

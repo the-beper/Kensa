@@ -1,0 +1,298 @@
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: CI
+
+# Pull requests, pushes to main and manual runs. There is no path filter on the triggers (a skipped workflow would leave a required check pending): the `changes` job decides what runs, and `required` checks that every skip was intended
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+# Only a pull request cancels its older run (per ref). A run on main always finishes, since the images of a push are decided on that push alone; manual runs finish too
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+      packaging: ${{ steps.changes.outputs.packaging }}
+      images: ${{ steps.changes.outputs.images }}
+      gates: ${{ steps.changes.outputs.gates }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select the jobs
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: build/ci/changes.sh
+
+  # Publishes the build images. While build/flatpak/runtime-pins.conf has no flatpak_image_sha256, check and gates run in the kensa-build:fedora45 tag this job pushes and wait for it; once the digests are pinned, no job waits for it and it publishes the images for the next pin bump. The only job with `packages: write`, and only a push to main starts it: the event and the ref decide, not the `images` output, which a pull request's own changes.sh could set, and a skipped job that the output asked for fails `required`
+  images:
+    needs: changes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(fromJSON('["true", "maybe"]'), needs.changes.outputs.images)
+    permissions:
+      contents: read
+      packages: write
+    # The workspace-relative form: the `$/` form of GitHub's July 2026 syntax is not yet known to every linter of the gates
+    uses: ./.github/workflows/images.yml # zizmor: ignore[self-repository]
+
+  check:
+    needs: [changes, images]
+    # Also after a skipped `images` (a pull request, a push that changes no image input); a failed `changes` or `images` keeps it from starting, and `required` fails on that
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && contains(fromJSON('["success", "skipped"]'), needs.images.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    env:
+      # The UI tests wait this many times longer: the runner is several times slower than a development machine
+      KENSA_TEST_TIMEOUT_SCALE: 3
+      # The compiler cache lives outside the checkout (the REUSE gate scans it); the source and build paths are the same on every run, so the hashes match with no CCACHE_BASEDIR
+      CCACHE_DIR: /buildtmp/ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPRESS: "1"
+      CCACHE_NOHASHDIR: "1"
+    container:
+      # The tag until the first Images run on main; then the digest of its Digest line, a literal here and in `gates` (the container key reads no file and no env), bumped in a reviewed commit together with flatpak_image_sha256
+      image: ghcr.io/the-beper/kensa-build:fedora45
+      # Without credentials the pull is anonymous, and ghcr answers 403 for a private image
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The key is unique per commit and only a push to main saves one: a pull request restores the newest cache of the same image and adds none
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /buildtmp/ccache
+          key: ccache-fedora45-${{ hashFiles('build/Containerfile') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-fedora45-${{ hashFiles('build/Containerfile') }}-
+            ccache-fedora45-
+
+      - name: Clippy, Rust tests, build, tests and qmllint
+        run: build/check.sh build
+
+      # Also after failing tests: the compiled objects are worth keeping
+      - name: Save the compiler cache
+        if: always() && github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /buildtmp/ccache
+          key: ccache-fedora45-${{ hashFiles('build/Containerfile') }}-${{ github.sha }}
+
+  # What needs no build (formats, cppcheck, metainfo, translations, the Python tests, REUSE, shellcheck, actionlint, zizmor, the pins) runs beside the build instead of before it, and also for a change of prose alone, whose links and anchors the Python tests check
+  gates:
+    needs: [changes, images]
+    # As in `check`, on the `gates` flag
+    if: ${{ !cancelled() && needs.changes.outputs.gates == 'true' && contains(fromJSON('["success", "skipped"]'), needs.images.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    container:
+      # The image of `check`
+      image: ghcr.io/the-beper/kensa-build:fedora45
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The job container runs as root on the runner's checkout, which git refuses to read otherwise; the REUSE gate asks git which files are ignored
+      - name: Let git read the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Gates
+        run: build/check.sh gates
+
+  # Each arch builds and smoke-tests natively on its own runner, with no emulation. While runtime-pins.conf has no flatpak_image_sha256, build-flatpak.sh builds the kensa-flatpak image from build/flatpak/Containerfile on the runner; once it has one, a step before the build pulls that digest with build/release/pull-pinned-image.sh
+  flatpak:
+    needs: changes
+    # A failed `changes` keeps it from starting, and `required` fails on that
+    if: needs.changes.outputs.packaging == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      # A failing arch must not cancel the other one, which still shows whether the failure is that arch's
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Name the month of the cache
+        id: month
+        run: echo "value=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+
+      # The module cache, the sources and the ccache, without the build trees (most of the size, and rebuilt anyway), one state per arch so that the two never evict each other. The v1 in the key is bumped to drop every saved state at once
+      - name: Restore the Flatpak build state
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/flatpak-state/cache
+            ${{ runner.temp }}/flatpak-state/checksums
+            ${{ runner.temp }}/flatpak-state/downloads
+            ${{ runner.temp }}/flatpak-state/git
+            ${{ runner.temp }}/flatpak-state/ccache
+          key: flatpak-state-v1-${{ matrix.arch }}-${{ steps.month.outputs.value }}-${{ github.sha }}
+          restore-keys: flatpak-state-v1-${{ matrix.arch }}-${{ steps.month.outputs.value }}-
+
+      - name: Build Flatpak
+        id: build
+        env:
+          KENSA_FLATPAK_STATE_DIR: ${{ runner.temp }}/flatpak-state
+        run: build/flatpak/build-flatpak.sh
+
+      # Right after the build, also when it failed or ran out of time: the modules it finished are kept, so a build that is too long for one run converges
+      - name: Save the Flatpak build state
+        if: always() && github.event_name == 'push' && steps.build.conclusion != 'skipped'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/flatpak-state/cache
+            ${{ runner.temp }}/flatpak-state/checksums
+            ${{ runner.temp }}/flatpak-state/downloads
+            ${{ runner.temp }}/flatpak-state/git
+            ${{ runner.temp }}/flatpak-state/ccache
+          key: flatpak-state-v1-${{ matrix.arch }}-${{ steps.month.outputs.value }}-${{ github.sha }}
+
+      # build-flatpak.sh names the bundle after the arch that flatpak reports in the container, so a build of another arch than the leg's fails here on the missing file
+      - name: Smoke test (mandatory after packaging succeeds)
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: build/flatpak/test-flatpak.sh "dist/Kensa-$ARCH.flatpak"
+
+      # Flathub's linter, by the digest pinned in the script, on the metainfo and on the repository this leg built
+      - name: Lint for Flathub
+        run: build/flatpak/lint-flatpak.sh
+
+      # The bundle to try a change with, installed as a user installation
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Kensa-${{ matrix.arch }}.flatpak
+          path: dist/Kensa-${{ matrix.arch }}.flatpak
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  # The one job with `actions: write`, so that the build jobs, which run the tests and the Flatpak build, do not hold it. Every cache save adds an entry that nothing replaces: keep the two newest, or the 10 GB of the repository fill up and push out the other caches. A failed `check` or `flatpak` still prunes, and a cancelled run does not. The steps never fail the run, so this job is not in `required`
+  prune-caches:
+    needs: [check, flatpak]
+    if: ${{ !cancelled() && github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prune the old compiler caches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I build/ci/prune_caches.py ccache-fedora45- 2
+
+      - name: Prune the old x86_64 Flatpak build states
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I build/ci/prune_caches.py flatpak-state-v1-x86_64- 2
+
+      - name: Prune the old aarch64 Flatpak build states
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I build/ci/prune_caches.py flatpak-state-v1-aarch64- 2
+
+  # The one check that branch protection requires
+  required:
+    if: always()
+    needs: [changes, images, gates, check, flatpak]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      NEEDS: ${{ toJSON(needs) }}
+    steps:
+      - name: Verify the results
+        run: |
+          python3 -I - <<'PY'
+          import json, os, sys
+
+          needs = json.loads(os.environ["NEEDS"])
+          # job -> the `changes` output that makes it mandatory
+          flag_of = {
+              "images": "images",
+              "gates": "gates",
+              "check": "code",
+              "flatpak": "packaging",
+          }
+
+          changes = needs.get("changes", {})
+          flags = changes.get("outputs") or {}
+          failed = False
+          rows = []
+
+          result = changes.get("result", "missing")
+          failed = failed or result != "success"
+          rows.append(("changes", result, "yes", "ok" if result == "success" else "FAIL"))
+
+          for job, flag in flag_of.items():
+              result = needs.get(job, {}).get("result", "missing")
+              if flags.get(flag) in ("true", "false", "maybe"):
+                  # "maybe" (images, unknown pushed range): the job runs, so only a skip is wrong
+                  wanted = flags[flag] != "false"
+              else:
+                  rows.append((job, result, "?", "FAIL (changes gave no '%s' flag)" % flag))
+                  failed = True
+                  continue
+              if result == "success":
+                  verdict = "ok"
+              elif result == "skipped" and not wanted:
+                  verdict = "skipped on purpose"
+              else:
+                  verdict = "FAIL"
+                  failed = True
+              needed = "maybe" if flags.get(flag) == "maybe" else "yes" if wanted else "no"
+              rows.append((job, result, needed, verdict))
+
+          print("%-10s %-10s %-7s %s" % ("job", "result", "needed", "verdict"))
+          for row in rows:
+              print("%-10s %-10s %-7s %s" % row)
+          sys.exit(1 if failed else 0)
+          PY

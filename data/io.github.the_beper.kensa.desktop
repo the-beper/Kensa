@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Desktop Entry]
+Type=Application
+Name=Kensa
+GenericName=Task Manager
+GenericName[it]=Gestione attività
+Comment=Monitor processes and system performance
+Comment[it]=Monitora i processi e le prestazioni del sistema
+Exec=kensa
+Icon=io.github.the_beper.kensa
+Terminal=false
+Categories=System;Monitor;Qt;KDE;
+Keywords=task manager;process;performance;cpu;memory;
+Keywords[it]=gestione attività;processo;prestazioni;cpu;memoria;
+SingleMainWindow=true

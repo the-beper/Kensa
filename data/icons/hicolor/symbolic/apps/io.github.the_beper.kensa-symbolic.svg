@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Kensa contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <!-- Kensa symbolic icon, original vector artwork: a heartbeat trace that turns into graph bars. The apex join has a miter ratio of about 3.4, and stroke-miterlimit 5 keeps it pointed instead of letting a renderer fall back to a bevel; the mitered tips of the apex and the valley stay inside rows 2 to 13, off the 2 px margins of a 16 px icon; the flat runs are whole-pixel rects so they stay sharp at 16 px, and the trace's short horizontal ends lie inside them and only give the spike its mitered joins -->
+  <style type="text/css" id="current-color-scheme">.ColorScheme-Text { color: #232629; }</style>
+  <g class="ColorScheme-Text" fill="currentColor" color="currentColor">
+    <rect x="0" y="10" width="2" height="2"/>
+    <rect x="7" y="10" width="9" height="2"/>
+    <path d="M1 11.25 H1.75 L3.75 5 L6 12.5 L7.5 11.25 H8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="miter" stroke-miterlimit="5"/>
+    <rect x="8" y="6" width="2" height="6"/>
+    <rect x="11" y="3" width="2" height="9"/>
+    <rect x="14" y="7" width="2" height="5"/>
+  </g>
+</svg>
