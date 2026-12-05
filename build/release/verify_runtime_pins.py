@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Kensa contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Fail closed when the Flatpak pins drift from the manifest, from rust-toolchain.toml or from the scripts that read them.
+"""Fail closed when the Flatpak pins drift from the manifest or from the scripts that read them, or when the Rust archives of the manifest are not the release that rust-toolchain.toml names.
 
-This is an offline consistency gate, not an online check that the pinned OSTree commits, the rust-std archives or the image digest still exist: the build checks that by installing, downloading and pulling them.
+This is an offline consistency gate, not an online check that the pinned OSTree commits, the Rust archives or the image digest still exist: the build checks that by installing, downloading and pulling them. build/release/bump_rust.py moves the Rust release in one step.
 """
 
 from __future__ import annotations
@@ -22,27 +22,30 @@ BUILD = ROOT / "build/flatpak/build-flatpak.sh"
 SMOKE = ROOT / "build/flatpak/test-flatpak.sh"
 # The arches the Flatpak is built for: the OSTree commits of a ref differ per arch, so each has its own
 ARCHES = ("x86_64", "aarch64")
-COMMIT_KEYS = tuple(f"{name}_{arch}" for arch in ARCHES for name in ("sdk_commit", "platform_commit", "rust_commit"))
-ARCHIVE_KEYS = tuple(f"rust_std_sha256_{arch}" for arch in ARCHES)
-REQUIRED_KEYS = frozenset({"sdk", "platform", "rust", "rustc_version", *COMMIT_KEYS, *ARCHIVE_KEYS})
+COMMIT_KEYS = tuple(f"{name}_{arch}" for arch in ARCHES for name in ("sdk_commit", "platform_commit"))
+REQUIRED_KEYS = frozenset({"sdk", "platform", *COMMIT_KEYS})
 # The digest of the kensa-flatpak image index, which exists only after the first Images run on main
 IMAGE_KEY = "flatpak_image_sha256"
 PIN_KEYS = REQUIRED_KEYS | {IMAGE_KEY}
 # A script assigning one of these copies a pin; the unsuffixed names are those of a single-arch file
-ASSIGNED = re.compile(r"^\s*(?:export\s+)?(?:" + "|".join(sorted(PIN_KEYS | {"sdk_commit", "platform_commit", "rust_commit"})) + r")=", re.MULTILINE)
+ASSIGNED = re.compile(r"^\s*(?:export\s+)?(?:" + "|".join(sorted(PIN_KEYS | {"sdk_commit", "platform_commit"})) + r")=", re.MULTILINE)
 PIN_LINE = re.compile(r"([a-z0-9_]+)=([A-Za-z0-9./-]+)\Z")
 SHA256 = re.compile(r"[a-f0-9]{64}\Z")
 VERSION = re.compile(r"[1-9][0-9]*(?:\.[0-9]+)+\Z")
 RUSTC = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\Z")
-RUST_EXTENSION = re.compile(r"(org\.freedesktop\.Sdk\.Extension\.rust-stable)//([0-9]+\.[0-9]+)\Z")
-# One musl rust-std source of the manifest, its keys in this order: a source written another way is not recognised, and the count check below then fails
+# The official Rust archives the helper module builds with, in the order of the manifest: the package, the libc of the target and the folder of the source under rust/. The gnu std is the host side of the build (build scripts, proc-macros), the musl std the target of the helper
+COMPONENTS = (("rustc", "gnu", "rustc"), ("cargo", "gnu", "cargo"), ("rust-std", "gnu", "rust-std-gnu"), ("rust-std", "musl", "rust-std-musl"))
+# One archive source of the manifest, its keys in this order: a source written another way is not recognised, and the count check below then fails
 ARCHIVE = re.compile(
     r"^(?P<indent> +)- type: archive\n"
     r"(?P=indent)  url: (?P<url>\S+)\n"
     r"(?P=indent)  sha256: (?P<sha256>\S+)\n"
-    r"(?P=indent)  dest: rust-std\n"
+    r"(?P=indent)  dest: rust/(?P<dest>[a-z-]+)\n"
     r"(?P=indent)  only-arches: \[(?P<arch>[a-z0-9_]+)\]\n",
     re.MULTILINE,
+)
+ARCHIVE_URL = re.compile(
+    r"https://static\.rust-lang\.org/dist/(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})/(?P<package>[a-z-]+)-(?P<version>[0-9]+\.[0-9]+\.[0-9]+)-(?P<arch>[a-z0-9_]+)-unknown-linux-(?P<libc>gnu|musl)\.tar\.xz\Z"
 )
 ARCHIVE_HOST = "https://static.rust-lang.org/"
 
@@ -69,16 +72,12 @@ def read_pins(contents: str) -> dict[str, str]:
     missing = REQUIRED_KEYS - values.keys()
     if missing:
         raise PinError(f"runtime-pins.conf is missing keys: {', '.join(sorted(missing))}")
-    checked = [(key, "OSTree commit") for key in COMMIT_KEYS] + [(key, "archive checksum") for key in ARCHIVE_KEYS]
+    checked = [(key, "OSTree commit") for key in COMMIT_KEYS]
     if IMAGE_KEY in values:
         checked.append((IMAGE_KEY, "image digest"))
     for key, what in checked:
         if not SHA256.fullmatch(values[key]) or values[key] == "0" * 64:
             raise PinError(f"{key} must be a nonzero lowercase SHA-256 {what}")
-    if not RUSTC.fullmatch(values["rustc_version"]):
-        raise PinError("rustc_version must be a version X.Y.Z")
-    if not RUST_EXTENSION.fullmatch(values["rust"]):
-        raise PinError(f"rust pin {values['rust']!r} is not the rust-stable extension of a freedesktop SDK branch")
     return values
 
 
@@ -93,43 +92,41 @@ def read_top_level(manifest: str, key: str) -> str:
     return value
 
 
-def read_extensions(manifest: str) -> list[str]:
-    """The block list under the one top-level sdk-extensions key."""
-    blocks = re.findall(r"^sdk-extensions:[ \t]*\n((?:  - .*\n)+)", manifest, re.MULTILINE)
-    if len(blocks) != 1 or len(re.findall(r"^sdk-extensions:", manifest, re.MULTILINE)) != 1:
-        raise PinError("Flatpak manifest requires exactly one top-level sdk-extensions block list")
-    return [line[4:].strip() for line in blocks[0].splitlines()]
-
-
-def check_archives(manifest: str, values: dict[str, str]) -> None:
-    """Each arch builds the helper with the musl rust-std of the extension's rustc, the archive the pins name."""
+def check_archives(manifest: str, version: str) -> None:
+    """Each arch builds the helper with the official archives of the release rust-toolchain.toml names, all from one dist date."""
     sources = list(ARCHIVE.finditer(manifest))
-    found = {match["arch"]: match for match in sources}
-    if manifest.count(ARCHIVE_HOST) != len(ARCHES) or len(sources) != len(ARCHES) or set(found) != set(ARCHES):
-        raise PinError(f"Flatpak manifest requires one rust-std archive source per arch ({', '.join(ARCHES)}) from {ARCHIVE_HOST}")
-    url = re.compile(rf"https://static\.rust-lang\.org/dist/[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}/rust-std-(?P<version>[0-9.]+)-(?P<arch>[a-z0-9_]+)-unknown-linux-musl\.tar\.xz\Z")
+    found = {(match["arch"], match["dest"]): match for match in sources}
+    wanted = {(arch, dest) for arch in ARCHES for _package, _libc, dest in COMPONENTS}
+    if manifest.count(ARCHIVE_HOST) != len(wanted) or len(sources) != len(wanted) or set(found) != wanted:
+        raise PinError(f"Flatpak manifest requires one archive source per arch ({', '.join(ARCHES)}) and component ({', '.join(dest for _p, _l, dest in COMPONENTS)}) from {ARCHIVE_HOST}")
+    dates = set()
     for arch in ARCHES:
-        source = found[arch]
-        match = url.fullmatch(source["url"])
-        if match is None or match["arch"] != arch:
-            raise PinError(f"the {arch} rust-std archive is not the musl one of its arch: {source['url']}")
-        if match["version"] != values["rustc_version"]:
-            raise PinError(f"the {arch} rust-std archive is of rustc {match['version']}, the pins name {values['rustc_version']}")
-        if source["sha256"] != values[f"rust_std_sha256_{arch}"]:
-            raise PinError(f"the {arch} rust-std archive checksum does not match rust_std_sha256_{arch}")
+        for package, libc, dest in COMPONENTS:
+            source = found[(arch, dest)]
+            match = ARCHIVE_URL.fullmatch(source["url"])
+            if match is None or (match["package"], match["arch"], match["libc"]) != (package, arch, libc):
+                raise PinError(f"the {arch} {dest} archive is not {package} for {arch}-unknown-linux-{libc}: {source['url']}")
+            if match["version"] != version:
+                raise PinError(f"the {arch} {dest} archive is of rustc {match['version']}, rust-toolchain.toml names {version}")
+            if not SHA256.fullmatch(source["sha256"]) or source["sha256"] == "0" * 64:
+                raise PinError(f"the {arch} {dest} archive needs a nonzero lowercase SHA-256")
+            dates.add(match["date"])
+    if len(dates) != 1:
+        raise PinError(f"the archives of the manifest come from several dist dates: {', '.join(sorted(dates))}")
 
 
-def check_toolchain(toolchain: str, values: dict[str, str]) -> None:
-    """Development and CI use the rustc of the Flatpak build."""
+def check_toolchain(toolchain: str) -> str:
+    """The release the development image, CI and the Flatpak build all use."""
     try:
         channel = tomllib.loads(toolchain)["toolchain"]["channel"]
     except (tomllib.TOMLDecodeError, KeyError, TypeError) as error:
         raise PinError(f"rust-toolchain.toml has no toolchain channel: {error}") from error
-    if channel != values["rustc_version"]:
-        raise PinError(f"rust-toolchain.toml names rustc {channel!r}, the pins name {values['rustc_version']}")
+    if not RUSTC.fullmatch(channel):
+        raise PinError(f"rust-toolchain.toml names rustc {channel!r}, not a version X.Y.Z")
+    return channel
 
 
-def check(pins: str, manifest: str, toolchain: str, build_script: str, smoke_script: str) -> dict[str, str]:
+def check(pins: str, manifest: str, toolchain: str, build_script: str, smoke_script: str) -> tuple[dict[str, str], str]:
     """Validate the shared pins and confirm both scripts consume the same file."""
     values = read_pins(pins)
     runtime = read_top_level(manifest, "runtime")
@@ -143,11 +140,8 @@ def check(pins: str, manifest: str, toolchain: str, build_script: str, smoke_scr
         expected = f"{name}//{version}"
         if values[key] != expected:
             raise PinError(f"{key} pin {values[key]!r} does not match manifest {expected!r}")
-    extension = RUST_EXTENSION.fullmatch(values["rust"])[1]
-    if read_extensions(manifest) != [extension]:
-        raise PinError(f"Flatpak manifest must name the one SDK extension {extension} of the rust pin")
-    check_archives(manifest, values)
-    check_toolchain(toolchain, values)
+    rustc = check_toolchain(toolchain)
+    check_archives(manifest, rustc)
     source = '. "$(dirname "$0")/runtime-pins.conf"'
     for script, label in ((build_script, "build-flatpak.sh"), (smoke_script, "test-flatpak.sh")):
         if script.count(source) != 1:
@@ -157,12 +151,12 @@ def check(pins: str, manifest: str, toolchain: str, build_script: str, smoke_scr
     mount = '-v "$root/build/flatpak/runtime-pins.conf:/runtime-pins.conf:ro"'
     if smoke_script.count(mount) != 1:
         raise PinError("test-flatpak.sh must mount runtime-pins.conf read-only into the smoke container")
-    return values
+    return values, rustc
 
 
 def main() -> int:
     try:
-        pins = check(
+        pins, rustc = check(
             PIN_FILE.read_text(encoding="utf-8"),
             MANIFEST.read_text(encoding="utf-8"),
             TOOLCHAIN.read_text(encoding="utf-8"),
@@ -173,7 +167,7 @@ def main() -> int:
         print(f"runtime-pin-verify: {error}", file=sys.stderr)
         return 1
     image = "the kensa-flatpak image digest" if IMAGE_KEY in pins else "no kensa-flatpak image digest yet"
-    print(f"Flatpak pins verified: {pins['sdk']}, {pins['platform']} and {pins['rust']} with rustc {pins['rustc_version']}; {image}")
+    print(f"Flatpak pins verified: {pins['sdk']} and {pins['platform']}, rustc {rustc} from the official archives; {image}")
     return 0
 
 

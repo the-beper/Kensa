@@ -9,7 +9,7 @@ usage() {
     cat <<'EOF'
 usage: build/flatpak/build-flatpak.sh [flatpak-builder options...]
 
-Builds the OSTree repository dist/flatpak-repo (or $KENSA_FLATPAK_REPO) and the bundle dist/Kensa-<arch>.flatpak for the host's arch (x86_64 or aarch64), branch stable, inside a throw-away rootless podman container, from the files of the checkout that git tracks or would track. The runtime, the SDK and the Rust extension, each at the commit of build/flatpak/runtime-pins.conf, live in the podman volume kensa-flatpak; the flatpak-builder state (module cache, sources, ccache) in the volume kensa-flatpak-state, or in the host directory $KENSA_FLATPAK_STATE_DIR, which CI caches between runs. Nothing else lands on the host.
+Builds the OSTree repository dist/flatpak-repo (or $KENSA_FLATPAK_REPO) and the bundle dist/Kensa-<arch>.flatpak for the host's arch (x86_64 or aarch64), branch stable, inside a throw-away rootless podman container, from the files of the checkout that git tracks or would track. The runtime and the SDK, each at the commit of build/flatpak/runtime-pins.conf, live in the podman volume kensa-flatpak; the flatpak-builder state (module cache, sources, ccache) in the volume kensa-flatpak-state, or in the host directory $KENSA_FLATPAK_STATE_DIR, which CI caches between runs. Nothing else lands on the host.
 EOF
 }
 
@@ -60,8 +60,7 @@ arch=$(flatpak --default-arch)
 case $arch in "" | *[!a-z0-9_]*) echo "unexpected Flatpak arch '$arch'" >&2; exit 1 ;; esac
 sdk_pin=$(eval "printf %s \"\${sdk_commit_$arch-}\"")
 platform_pin=$(eval "printf %s \"\${platform_commit_$arch-}\"")
-rust_pin=$(eval "printf %s \"\${rust_commit_$arch-}\"")
-[ -n "$sdk_pin" ] && [ -n "$platform_pin" ] && [ -n "$rust_pin" ] || { echo "build/flatpak/runtime-pins.conf has no runtime commits for $arch" >&2; exit 1; }
+[ -n "$sdk_pin" ] && [ -n "$platform_pin" ] || { echo "build/flatpak/runtime-pins.conf has no runtime commits for $arch" >&2; exit 1; }
 from_flathub() { # from_flathub COMMAND ARGS...: a static delta that fails to apply is fetched again as plain objects
     cmd=$1
     shift
@@ -75,11 +74,18 @@ pin() { # pin REF COMMIT: moves the installed ref to the commit and checks it
     pinned "$1" "$2"
 }
 pinned() { [ "$(flatpak info --show-commit "$1")" = "$2" ] || { echo "$1 is not at the pinned commit $2" >&2; exit 1; }; }
-from_flathub install flathub "$sdk" "$platform" "$rust"
+from_flathub install flathub "$sdk" "$platform"
 pin "$sdk" "$sdk_pin"
 pin "$platform" "$platform_pin"
-pin "$rust" "$rust_pin"
 mkdir -p dist
+
+# The crates of Cargo.lock as flatpak-builder sources, so that the helper builds offline. The generator is third-party code that runs in the release build: a pinned revision of flatpak-builder-tools, checked by SHA-256
+generator=$builder/flatpak-cargo-generator.py
+curl -fsSL --retry 3 -o "$generator" https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/9d86d336a39b9af38b86f114b6ce5820fe260f91/cargo/flatpak-cargo-generator.py
+echo "0a2db6be87d75910facef28ab46d4d6460802e8419ab850d0caa6a364d26b380  $generator" | sha256sum -c - >/dev/null || { echo "build-flatpak.sh: flatpak-cargo-generator.py is not the pinned file" >&2; exit 1; }
+python3 -I "$generator" "$staged/Cargo.lock" -o "$staged/build/flatpak/cargo-sources.json"
+# Cargo deprecated the extensionless config file, which the generator still writes
+sed -i 's/"dest-filename": "config"/"dest-filename": "config.toml"/' "$staged/build/flatpak/cargo-sources.json"
 
 cd "$staged/build/flatpak"
 # --ccache: the SDK ships /usr/bin/ccache and flatpak-builder keeps the cache in the state directory, which CI restores
@@ -90,6 +96,5 @@ cd "$root"
 # No --install-deps-from: flatpak-builder would update every installed dependency to the Flathub head
 pinned "$sdk" "$sdk_pin"
 pinned "$platform" "$platform_pin"
-pinned "$rust" "$rust_pin"
 flatpak build-bundle --arch="$arch" "$repo" "dist/Kensa-$arch.flatpak" "$id" stable
 echo "Built dist/Kensa-$arch.flatpak"

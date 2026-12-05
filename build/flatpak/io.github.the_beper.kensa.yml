@@ -4,9 +4,6 @@ app-id: io.github.the_beper.kensa
 runtime: org.kde.Platform
 runtime-version: "6.11"
 sdk: org.kde.Sdk
-# The helper's compiler: runtime-pins.conf pins the extension, and rust-toolchain.toml and the rust-std archives below follow its rustc
-sdk-extensions:
-  - org.freedesktop.Sdk.Extension.rust-stable
 command: kensa
 # A standalone .flatpak bundle carries no separate locale extension: keep every catalog in /app/share/locale so the installed app is translated
 separate-locales: false
@@ -31,34 +28,67 @@ cleanup:
   - /share/man
   - /share/doc
 modules:
-  # A static musl binary, so that it runs on any host: the extension ships only the gnu std, so the musl std of the same rustc comes from its archive in a sysroot of its own, and build scripts keep the extension's std
+  # A static musl binary, so that it runs on any host. The compiler is the official Rust archives of the release rust-toolchain.toml names, pinned by SHA-256 below (build/release/bump_rust.py moves them): rustc and cargo with the gnu std for the build scripts and the proc-macros, and the musl std for the helper. They are installed into a prefix of the build, so the Flatpak SDK needs no Rust extension, and the cc of the SDK links
   - name: kensa-helper
     buildsystem: simple
     build-options:
-      append-path: /usr/lib/sdk/rust-stable/bin
       env:
         CARGO_HOME: /run/build/kensa-helper/cargo
     build-commands:
       - |
         set -e
         target=$(uname -m)-unknown-linux-musl
-        mkdir -p sysroot/lib/rustlib
-        cp -a "rust-std/rust-std-$target/lib/rustlib/$target" sysroot/lib/rustlib/
-        flags="--sysroot=$PWD/sysroot"
-        if [ "$(uname -m)" = aarch64 ]; then flags="$flags -C link-arg=-Wl,-z,max-page-size=65536"; fi
+        for component in rustc cargo rust-std-gnu rust-std-musl; do
+          sh "rust/$component/install.sh" --prefix="$PWD/toolchain" --disable-ldconfig
+        done
+        export PATH="$PWD/toolchain/bin:$PATH"
+        flags=
+        if [ "$(uname -m)" = aarch64 ]; then flags="-C link-arg=-Wl,-z,max-page-size=65536"; fi
         env "CARGO_TARGET_$(echo "$target" | tr a-z- A-Z_)_RUSTFLAGS=$flags" cargo build --offline --locked --profile helper --target "$target" -p kensa-helper
         install -Dm755 "target/$target/helper/kensa-helper" /app/libexec/kensa-helper
     sources:
       - type: archive
+        url: https://static.rust-lang.org/dist/2026-09-03/rustc-1.98.1-x86_64-unknown-linux-gnu.tar.xz
+        sha256: e974f036b28565f37c0f3bd92ddefa809bee16c04f9dcf07b9ed96e05aaaf7c4
+        dest: rust/rustc
+        only-arches: [x86_64]
+      - type: archive
+        url: https://static.rust-lang.org/dist/2026-09-03/cargo-1.98.1-x86_64-unknown-linux-gnu.tar.xz
+        sha256: ea1de9f9e23107d97ee2b41a72c552f34064a593da503789218387aee59f3ba4
+        dest: rust/cargo
+        only-arches: [x86_64]
+      - type: archive
+        url: https://static.rust-lang.org/dist/2026-09-03/rust-std-1.98.1-x86_64-unknown-linux-gnu.tar.xz
+        sha256: fa3ff450172a16c026944030230c5069947af93c728d9179971d44e5e0cfb561
+        dest: rust/rust-std-gnu
+        only-arches: [x86_64]
+      - type: archive
         url: https://static.rust-lang.org/dist/2026-09-03/rust-std-1.98.1-x86_64-unknown-linux-musl.tar.xz
         sha256: bd9f35880de21dab0e387e84009c00001ae7836a4ba565cb16823f13f75f325f
-        dest: rust-std
+        dest: rust/rust-std-musl
         only-arches: [x86_64]
+      - type: archive
+        url: https://static.rust-lang.org/dist/2026-09-03/rustc-1.98.1-aarch64-unknown-linux-gnu.tar.xz
+        sha256: 89fb83041993b48816514815606f53a5264729b8b449671a6b291e6f0ae74f40
+        dest: rust/rustc
+        only-arches: [aarch64]
+      - type: archive
+        url: https://static.rust-lang.org/dist/2026-09-03/cargo-1.98.1-aarch64-unknown-linux-gnu.tar.xz
+        sha256: c09425a7f300af148c0bdfded0e7d5f1fe7c075b2b9674e8935afa769297b2f6
+        dest: rust/cargo
+        only-arches: [aarch64]
+      - type: archive
+        url: https://static.rust-lang.org/dist/2026-09-03/rust-std-1.98.1-aarch64-unknown-linux-gnu.tar.xz
+        sha256: 9bf796a6ec5b004813ebd0b650775a7c6a4f3aae97ad362ae294798dca4f3b23
+        dest: rust/rust-std-gnu
+        only-arches: [aarch64]
       - type: archive
         url: https://static.rust-lang.org/dist/2026-09-03/rust-std-1.98.1-aarch64-unknown-linux-musl.tar.xz
         sha256: 7e0ad2e67817f224b7a6331e48d6397303fc050edaccf81784ed786ffddc884a
-        dest: rust-std
+        dest: rust/rust-std-musl
         only-arches: [aarch64]
+      # The crates of Cargo.lock, which build-flatpak.sh generates next to the manifest, so that the build stays offline
+      - cargo-sources.json
       # Local, CI and release builds compile the checked-out tree, as build-flatpak.sh copies it: the files git tracks or would track
       - type: dir
         path: ../..

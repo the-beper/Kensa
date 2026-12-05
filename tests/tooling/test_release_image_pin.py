@@ -429,7 +429,7 @@ class WorkflowImagePinTest(unittest.TestCase):
         script = textwrap.dedent(run_of(steps_of(split_jobs(CI)["required"])[0]))
         body = re.search(r"<<'PY'\n(.*?)\nPY\n", script, flags=re.DOTALL).group(1)
         needs = {"changes": {"result": "success", "outputs": {"code": "false", "packaging": "false", "images": flag, "gates": "false"}}}
-        needs.update({name: {"result": "skipped"} for name in ("gates", "check", "flatpak")})
+        needs.update({name: {"result": "skipped"} for name in ("gates", "check", "deny", "flatpak")})
         needs["images"] = {"result": result}
         done = subprocess.run([sys.executable, "-I", "-c", body], env={"NEEDS": json.dumps(needs)}, capture_output=True, text=True, check=False)
         return done.returncode

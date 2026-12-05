@@ -34,7 +34,9 @@ is_image_input() {
     return 1
 }
 
-if [ "${EVENT_NAME:-}" != pull_request ]; then
+if [ "${EVENT_NAME:-}" = schedule ]; then
+    : # the weekly run is only `deny` (ci.yml starts it by the event): nothing else is selected
+elif [ "${EVENT_NAME:-}" != pull_request ]; then
     code=true
     packaging=true
     gates=true

@@ -228,6 +228,18 @@ class Workflows(unittest.TestCase):
         steps = steps_of(split_jobs(CI)["gates"])
         self.assertLess(step_index(steps, 'git config --global --add safe.directory "$GITHUB_WORKSPACE"'), step_index(steps, "build/check.sh gates"))
 
+    def test_the_deny_job_checks_the_binary_before_it_unpacks_it_and_runs_in_the_pinned_image(self) -> None:
+        job = split_jobs(CI)["deny"]
+        self.assertRegex(job, r'DENY_VERSION: "\d+\.\d+\.\d+"')
+        self.assertRegex(job, r"DENY_SHA256: (?!0{64})[0-9a-f]{64}\n")
+        self.assertIn("ghcr.io/the-beper/kensa-build@sha256:", job)
+        install = run_of(next(step for step in steps_of(job) if "cargo-deny" in run_of(step)))
+        self.assertLess(install.index("sha256sum -c -"), install.index("tar -xzf"))
+        self.assertLess(step_index(steps_of(job), "cargo-deny"), step_index(steps_of(job), "cargo deny check"))
+        # The weekly run is the only schedule, and it reaches no other job
+        self.assertEqual(re.findall(r"(?m)^  schedule:\n    - cron: .*$", CI.split("\njobs:\n", 1)[0]).__len__(), 1)
+        self.assertRegex(condition_of(job), r"^github\.event_name == 'schedule' \|\| ")
+
     def test_the_images_workflow_builds_the_build_and_flatpak_images_only(self) -> None:
         build = split_jobs((WORKFLOWS / "images.yml").read_text(encoding="utf-8"))["build"]
         self.assertEqual({row["image"] for row in matrix_rows(build)}, {"kensa-build", "kensa-flatpak"})

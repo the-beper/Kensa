@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Kensa contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Offline regression tests for the Flatpak pins: the runtime, the SDK and the Rust extension per arch, the rustc of the extension with its musl rust-std archives, and the image digest."""
+"""Offline regression tests for the Flatpak pins: the runtime and the SDK per arch, the official Rust archives of the manifest against rust-toolchain.toml, and the image digest."""
 
 from __future__ import annotations
 
@@ -24,9 +24,8 @@ FILES = (
 )
 PIN_FILE, BUILD, SMOKE, MANIFEST, VERIFIER, TOOLCHAIN = FILES
 ARCHES = ("x86_64", "aarch64")
-REFS = ("sdk", "platform", "rust")
+REFS = ("sdk", "platform")
 COMMIT_KEYS = tuple(f"{name}_commit_{arch}" for arch in ARCHES for name in REFS)
-ARCHIVE_KEYS = tuple(f"rust_std_sha256_{arch}" for arch in ARCHES)
 IMAGE = "flatpak_image_sha256"
 # The lines of build-flatpak.sh and test-flatpak.sh that pick the commits of the host's arch, from the first to the last
 SELECTION = re.compile(r"^arch=\$\(flatpak --default-arch\)\n.*?has no runtime commits for \$arch.*?\n", re.MULTILINE | re.DOTALL)
@@ -84,7 +83,7 @@ class RuntimePinsTest(unittest.TestCase):
     def test_shared_pins_validate_from_another_directory(self) -> None:
         result = self.run_verify()
         self.assertEqual(result.returncode, 0, result.stderr)
-        for ref in ("org.kde.Sdk//6.11", "org.kde.Platform//6.11", "org.freedesktop.Sdk.Extension.rust-stable//25.08"):
+        for ref in ("org.kde.Sdk//6.11", "org.kde.Platform//6.11"):
             self.assertIn(ref, result.stdout)
 
     def test_shell_loads_the_shared_immutable_pins(self) -> None:
@@ -95,17 +94,17 @@ class RuntimePinsTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         values = result.stdout.splitlines()
-        self.assertEqual(values[:3], ["org.kde.Sdk//6.11", "org.kde.Platform//6.11", "org.freedesktop.Sdk.Extension.rust-stable//25.08"])
-        commits = values[3:]
+        self.assertEqual(values[:2], ["org.kde.Sdk//6.11", "org.kde.Platform//6.11"])
+        commits = values[2:]
         self.assertEqual(len(commits), len(COMMIT_KEYS))
         for commit in commits:
             self.assertRegex(commit, r"^[0-9a-f]{64}$")
         # OSTree commits are per ref and arch: a pin copied to another one is a mistake
         self.assertEqual(len(set(commits)), len(commits))
 
-    def test_every_arch_has_its_three_commits_and_its_archive_checksum(self) -> None:
+    def test_every_arch_has_its_two_commits(self) -> None:
         original = self.read(PIN_FILE)
-        for key in (*COMMIT_KEYS, *ARCHIVE_KEYS, "rustc_version", *REFS):
+        for key in (*COMMIT_KEYS, *REFS):
             with self.subTest(key=key):
                 self.write(PIN_FILE, original.replace(self.line_of(key), ""))
                 self.assert_fails(f"missing keys: {key}")
@@ -113,14 +112,14 @@ class RuntimePinsTest(unittest.TestCase):
 
     def test_the_single_arch_keys_and_unknown_arches_are_rejected(self) -> None:
         original = self.read(PIN_FILE)
-        for key in ("sdk_commit", "rust_commit", "sdk_commit_riscv64", "rust_commit_i386", "rust_std_sha256_riscv64", "flatpak_image_sha256_aarch64"):
+        for key in ("sdk_commit", "rust_commit_x86_64", "sdk_commit_riscv64", "rustc_version", "rust_std_sha256_x86_64", "flatpak_image_sha256_aarch64"):
             with self.subTest(key=key):
                 self.write(PIN_FILE, original + f"{key}=" + "c" * 64 + "\n")
                 self.assert_fails(f"unknown runtime-pins.conf key: {key}")
 
     def test_invalid_sha256s_fail_closed(self) -> None:
         original = self.without_image() + f"{IMAGE}=" + "e" * 64 + "\n"
-        for key in (*COMMIT_KEYS, *ARCHIVE_KEYS, IMAGE):
+        for key in (*COMMIT_KEYS, IMAGE):
             old = next(line for line in original.splitlines() if line.startswith(f"{key}="))
             for bad in ("fedora45", "a" * 63, "a" * 65, "A" * 64, "0" * 64, "z" * 64):
                 with self.subTest(key=key, bad=bad):
@@ -182,53 +181,37 @@ class RuntimePinsTest(unittest.TestCase):
                 self.write(MANIFEST, original.replace(old, new))
                 self.assert_fails(message)
 
-    def test_the_rust_pin_is_the_one_extension_of_the_manifest(self) -> None:
-        manifest, pins = self.read(MANIFEST), self.read(PIN_FILE)
-        extension = "  - org.freedesktop.Sdk.Extension.rust-stable\n"
-        for new in ("  - org.freedesktop.Sdk.Extension.rust-nightly\n", extension + "  - org.freedesktop.Sdk.Extension.llvm20\n"):
-            with self.subTest(manifest=new):
-                self.write(MANIFEST, manifest.replace(extension, new))
-                self.assert_fails("must name the one SDK extension")
-        self.write(MANIFEST, manifest.replace("sdk-extensions:\n" + extension, ""))
-        self.assert_fails("exactly one top-level sdk-extensions")
-        self.write(MANIFEST, manifest)
-        # Read before the loop: each subtest rewrites the pin file
-        pinned = self.line_of("rust").rstrip("\n")
-        for new, message in (("rust=org.freedesktop.Sdk.Extension.rust-nightly//25.08", "rust pin"),
-                             ("rust=org.freedesktop.Sdk.Extension.rust-stable//stable", "rust pin"),
-                             ("rust=org.freedesktop.Sdk.Extension.rust-stable", "rust pin")):
-            with self.subTest(pin=new):
-                self.write(PIN_FILE, pins.replace(pinned, new))
-                self.assert_fails(message)
-
-    def test_the_rust_std_archives_follow_the_pinned_rustc_and_checksums(self) -> None:
-        pins = self.read(PIN_FILE)
-        rustc = re.search(r"(?m)^rustc_version=(.*)$", pins).group(1)
-        self.write(PIN_FILE, pins.replace(f"rustc_version={rustc}", "rustc_version=1.0.0"))
-        self.assert_fails("the pins name 1.0.0")
-        self.write(PIN_FILE, pins)
+    def test_the_manifest_archives_are_the_release_of_rust_toolchain(self) -> None:
         manifest = self.read(MANIFEST)
-        for arch in ARCHES:
-            checksum = re.search(rf"(?m)^rust_std_sha256_{arch}=(.*)$", pins).group(1)
-            with self.subTest(arch=arch, change="checksum"):
-                self.write(MANIFEST, manifest.replace(checksum, "d" * 64))
-                self.assert_fails(f"the {arch} rust-std archive checksum does not match")
-            with self.subTest(arch=arch, change="rustc"):
-                self.write(MANIFEST, manifest.replace(f"rust-std-{rustc}-{arch}-", f"rust-std-1.0.0-{arch}-"))
-                self.assert_fails(f"the {arch} rust-std archive is of rustc 1.0.0")
-            with self.subTest(arch=arch, change="target"):
-                self.write(MANIFEST, manifest.replace(f"{arch}-unknown-linux-musl.tar.xz", f"{arch}-unknown-linux-gnu.tar.xz"))
-                self.assert_fails(f"the {arch} rust-std archive is not the musl one of its arch")
-        self.write(MANIFEST, manifest.replace("only-arches: [aarch64]", "only-arches: [x86_64]"))
-        self.assert_fails("one rust-std archive source per arch")
-        self.write(MANIFEST, manifest.replace("        only-arches: [aarch64]\n", ""))
-        self.assert_fails("one rust-std archive source per arch")
+        version = re.search(r'(?m)^channel = "(.*)"$', self.read(TOOLCHAIN)).group(1)
+        self.assert_passes()
+        # A bump of rust-toolchain.toml alone leaves the archives of the old release
+        self.change(TOOLCHAIN, f'channel = "{version}"', 'channel = "1.0.0"')
+        self.assert_fails(f"is of rustc {version}, rust-toolchain.toml names 1.0.0")
+        self.change(TOOLCHAIN, 'channel = "1.0.0"', f'channel = "{version}"')
+        checksum = re.search(r"sha256: ([0-9a-f]{64})", manifest).group(1)
+        for old, new, message in (
+            (checksum, "0" * 64, "needs a nonzero lowercase SHA-256"),
+            (checksum, "D" * 64, "needs a nonzero lowercase SHA-256"),
+            (f"rustc-{version}-x86_64-unknown-linux-gnu", f"rustc-{version}-x86_64-unknown-linux-musl", "x86_64 rustc archive is not rustc for x86_64-unknown-linux-gnu"),
+            (f"rust-std-{version}-aarch64-unknown-linux-musl", f"rust-std-{version}-x86_64-unknown-linux-musl", "aarch64 rust-std-musl archive is not rust-std for aarch64-unknown-linux-musl"),
+            (f"cargo-{version}-aarch64", f"cargo-1.0.0-aarch64", "aarch64 cargo archive is of rustc 1.0.0"),
+        ):
+            with self.subTest(new=new):
+                self.write(MANIFEST, manifest.replace(old, new, 1))
+                self.assert_fails(message)
+        date = re.search(r"/dist/([0-9-]{10})/", manifest).group(1)
+        self.write(MANIFEST, manifest.replace(date, "2000-01-01", 1))
+        self.assert_fails("several dist dates")
+        for old in ("        only-arches: [aarch64]\n", "        dest: rust/cargo\n"):
+            self.write(MANIFEST, manifest.replace(old, "", 1))
+            self.assert_fails("requires one archive source per arch")
 
     def test_rust_toolchain_names_the_pinned_rustc(self) -> None:
         original = self.read(TOOLCHAIN)
         channel = re.search(r'(?m)^channel = "(.*)"$', original).group(1)
         for new, message in ((f'channel = "{channel}"', None), ('channel = "stable"', "rust-toolchain.toml names rustc 'stable'"),
-                             ('channel = "1.0.0"', "rust-toolchain.toml names rustc '1.0.0'"), ("", "no toolchain channel")):
+                             ('channel = "1.0.0"', "rust-toolchain.toml names 1.0.0"), ("", "no toolchain channel")):
             with self.subTest(new=new):
                 self.write(TOOLCHAIN, original.replace(f'channel = "{channel}"', new))
                 if message is None:
@@ -255,7 +238,7 @@ class RuntimePinsTest(unittest.TestCase):
 
     def test_no_script_may_shadow_the_shared_pins(self) -> None:
         for file, anchor in ((BUILD, "pin() {"), (SMOKE, "assert_pin() {")):
-            for key in ("sdk_commit", "sdk_commit_x86_64", "platform_commit_aarch64", "rust_commit_x86_64", "rust", "rustc_version", IMAGE):
+            for key in ("sdk_commit", "sdk_commit_x86_64", "platform_commit_aarch64", "platform_commit", "sdk", "platform", IMAGE):
                 for prefix in ("", "    ", "export "):
                     with self.subTest(file=file, key=key, prefix=prefix):
                         original = self.read(file)
@@ -270,9 +253,9 @@ class RuntimePinsTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_build_and_smoke_hold_all_three_refs_at_their_pins(self) -> None:
+    def test_build_and_smoke_hold_both_refs_at_their_pins(self) -> None:
         build, smoke = ((SOURCE / file).read_text(encoding="utf-8") for file in (BUILD, SMOKE))
-        self.assertIn('from_flathub install flathub "$sdk" "$platform" "$rust"', build)
+        self.assertIn('from_flathub install flathub "$sdk" "$platform"', build)
         for ref in REFS:
             with self.subTest(ref=ref):
                 self.assertIn(f'pin "${ref}" "${ref}_pin"', build)
@@ -295,7 +278,7 @@ class RuntimePinsTest(unittest.TestCase):
         fake = bin_dir / "flatpak"
         fake.write_text('#!/bin/sh\n[ "$1" = --default-arch ] || exit 64\nprintf "%s\\n" "$FLATPAK_TEST_ARCH"\n', encoding="ascii")
         fake.chmod(0o755)
-        script = '. "$1"\n' + selection_of((SOURCE / BUILD).read_text(encoding="utf-8")) + 'printf "%s %s %s\\n" "$sdk_pin" "$platform_pin" "$rust_pin"\n'
+        script = '. "$1"\n' + selection_of((SOURCE / BUILD).read_text(encoding="utf-8")) + 'printf "%s %s\\n" "$sdk_pin" "$platform_pin"\n'
         return subprocess.run(
             ["sh", "-eu", "-c", script, "sh", str(self.root / PIN_FILE)],
             env={"PATH": f"{bin_dir}:/usr/bin:/bin", "FLATPAK_TEST_ARCH": arch},

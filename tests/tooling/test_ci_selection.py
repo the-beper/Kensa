@@ -100,6 +100,10 @@ class ChangeSelection(unittest.TestCase):
                 self.assertIn("gates=true", self.selection(event=event, before=self.base))
         self.assertIn("gates=true", self.selection(base="unknown"))
 
+    def test_the_weekly_run_selects_nothing_for_the_other_jobs(self) -> None:
+        # The deny job starts by the event itself, so every flag is false
+        self.assertIn("code=false packaging=false images=false gates=false", self.selection(event="schedule"))
+
     def test_unknown_base_runs_all_jobs(self) -> None:
         self.assertIn("code=true packaging=true", self.selection(base="unknown"))
 
