@@ -64,6 +64,14 @@ class ChangeSelection(unittest.TestCase):
                 self.assertIn("code=true packaging=true", self.selection())
                 self.git("reset", "-q", "--hard", self.base)
 
+    def test_the_notices_the_app_installs_require_the_packaging(self) -> None:
+        # build/license-files.txt lists them: prose to read, but part of the bundle
+        for path in ("LICENSE", "THIRD_PARTY.md", "third_party/crate-licenses.txt"):
+            with self.subTest(path=path):
+                self.commit_file(path)
+                self.assertIn("code=true packaging=true", self.selection())
+                self.git("reset", "-q", "--hard", self.base)
+
     def test_the_build_scripts_and_the_workflows_require_the_packaging(self) -> None:
         for path in ("build/flatpak/io.github.the_beper.kensa.yml", "build/flatpak/runtime-pins.conf", "build/flatpak/test-flatpak.sh",
                      "build/check.sh", "build/release/pull-pinned-image.sh", ".github/workflows/ci.yml"):
@@ -81,7 +89,7 @@ class ChangeSelection(unittest.TestCase):
 
     def test_a_prose_only_change_runs_the_gates_alone(self) -> None:
         # The gates check the links and anchors of the Markdown files and the licence headers of every file
-        for path in ("README.md", "docs/architecture.md", "LICENSE", ".github/ISSUE_TEMPLATE/bug_report.yml", ".gitignore"):
+        for path in ("README.md", "docs/architecture.md", ".github/ISSUE_TEMPLATE/bug_report.yml", ".gitignore"):
             with self.subTest(path=path):
                 self.commit_file(path)
                 selection = self.selection()
@@ -99,6 +107,10 @@ class ChangeSelection(unittest.TestCase):
             with self.subTest(event=event):
                 self.assertIn("gates=true", self.selection(event=event, before=self.base))
         self.assertIn("gates=true", self.selection(base="unknown"))
+
+    def test_the_weekly_run_selects_nothing_for_the_other_jobs(self) -> None:
+        # The deny job starts by the event itself, so every flag is false
+        self.assertIn("code=false packaging=false images=false gates=false", self.selection(event="schedule"))
 
     def test_unknown_base_runs_all_jobs(self) -> None:
         self.assertIn("code=true packaging=true", self.selection(base="unknown"))

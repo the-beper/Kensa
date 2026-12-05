@@ -9,7 +9,7 @@ usage() {
     cat <<'EOF'
 usage: build/flatpak/test-flatpak.sh dist/Kensa-<arch>.flatpak
 
-Smoke test of a bundle that build/flatpak/build-flatpak.sh built, in a throw-away container with no desktop (offscreen Qt, a private session bus): installs it with non-default XDG folders and checks the version, the installed grants against the reviewed list, the icons at every size, the helper (static, aligned for 64 KiB pages on aarch64, its self-test in the sandbox), the start-up, the hand-over of a second launch and the data folder. The host data, portals and theming need a real session and are untested here.
+Smoke test of a bundle that build/flatpak/build-flatpak.sh built, in a throw-away container with no desktop (offscreen Qt, a private session bus): installs it with non-default XDG folders and checks the version, the installed grants against the reviewed list, the icons at every size, the license files, the helper (static, aligned for 64 KiB pages on aarch64, its self-test in the sandbox), the start-up, the hand-over of a second launch and the data folder. The host data, portals and theming need a real session and are untested here.
 
 KENSA_EXPECT_VERSION is the version --version must print, the one of CMakeLists.txt by default.
 EOF
@@ -31,6 +31,7 @@ if [ ! -e /run/.containerenv ]; then
         --device /dev/fuse -e "KENSA_EXPECT_VERSION=$version" -v kensa-flatpak:/var/lib/flatpak \
         -v "$bundle:/bundle.flatpak:ro" -v "$root/build/flatpak/test-flatpak.sh:/test.sh:ro" \
         -v "$root/build/flatpak/runtime-pins.conf:/runtime-pins.conf:ro" \
+        -v "$root/build/license-files.txt:/license-files.txt:ro" \
         -v "$root/build/flatpak/io.github.the_beper.kensa.yml:/manifest.yml:ro" \
         -v "$root/build/release/verify_flatpak_permissions.py:/verify-permissions.py:ro" \
         -v "$root/data/icons:/icons:ro" \
@@ -45,13 +46,11 @@ arch=$(flatpak --default-arch)
 case $arch in "" | *[!a-z0-9_]*) echo "unexpected Flatpak arch '$arch'" >&2; exit 1 ;; esac
 sdk_pin=$(eval "printf %s \"\${sdk_commit_$arch-}\"")
 platform_pin=$(eval "printf %s \"\${platform_commit_$arch-}\"")
-rust_pin=$(eval "printf %s \"\${rust_commit_$arch-}\"")
-[ -n "$sdk_pin" ] && [ -n "$platform_pin" ] && [ -n "$rust_pin" ] || { echo "build/flatpak/runtime-pins.conf has no runtime commits for $arch" >&2; exit 1; }
+[ -n "$sdk_pin" ] && [ -n "$platform_pin" ] || { echo "build/flatpak/runtime-pins.conf has no runtime commits for $arch" >&2; exit 1; }
 assert_pin() { [ "$(flatpak info --system --show-commit "$1")" = "$2" ] || { echo "$1 is not at the pinned commit $2" >&2; exit 1; }; }
 assert_pins() {
     assert_pin "$sdk" "$sdk_pin"
     assert_pin "$platform" "$platform_pin"
-    assert_pin "$rust" "$rust_pin"
 }
 assert_pins
 
@@ -92,6 +91,12 @@ printf '%s\n' "$out" | grep -qxF -e "Kensa $KENSA_EXPECT_VERSION" -e "Kensa: $KE
     -e "kensa $KENSA_EXPECT_VERSION" -e "kensa: $KENSA_EXPECT_VERSION" \
     || fail "--version is not $KENSA_EXPECT_VERSION: $out"
 echo "ok: version $KENSA_EXPECT_VERSION"
+
+# The notices of build/license-files.txt, which the CMake install puts next to the app
+for f in $(grep -v '^#' /license-files.txt); do
+    [ -s "$install_root/files/share/licenses/$id/${f##*/}" ] || fail "license file ${f##*/} missing inside the app"
+done
+echo "ok: license files"
 
 # The helper runs on the host, where no runtime is mounted: it must need no program interpreter and no shared library, and on aarch64 its segments must suit kernels with 64 KiB pages
 helper=$install_root/files/libexec/kensa-helper

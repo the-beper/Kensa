@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Kensa contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#[cfg(feature = "spikes")]
+mod bus;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
@@ -22,10 +25,22 @@ Host helper of the Kensa task manager, started by the app.
   self-test   print key=value lines about this system; exit 1 if a probe failed
 ";
 
+// Only a build with the `spikes` feature has these two
+#[cfg(feature = "spikes")]
+const SPIKE_USAGE: &str = "
+Temporary checks of the systemd client, in this build only:
+  spike-units           list the units of the system manager and count its unit changes for 5 s (read only)
+  spike-transient-unit  start a harmless transient unit on the user manager (writes)
+";
+
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Version,
     SelfTest,
+    #[cfg(feature = "spikes")]
+    SpikeUnits,
+    #[cfg(feature = "spikes")]
+    SpikeTransientUnit,
     Usage,
 }
 
@@ -33,6 +48,10 @@ fn main() -> ExitCode {
     let code = match parse_args(std::env::args_os().skip(1)) {
         Command::Version => version(),
         Command::SelfTest => self_test(),
+        #[cfg(feature = "spikes")]
+        Command::SpikeUnits => spike(bus::spike_units()),
+        #[cfg(feature = "spikes")]
+        Command::SpikeTransientUnit => spike(bus::spike_transient_unit()),
         Command::Usage => usage(),
     };
     ExitCode::from(code)
@@ -50,6 +69,10 @@ where
     match first.as_ref().to_str() {
         Some("--version") => Command::Version,
         Some("self-test") => Command::SelfTest,
+        #[cfg(feature = "spikes")]
+        Some("spike-units") => Command::SpikeUnits,
+        #[cfg(feature = "spikes")]
+        Some("spike-transient-unit") => Command::SpikeTransientUnit,
         _ => Command::Usage,
     }
 }
@@ -63,7 +86,20 @@ fn version() -> u8 {
 
 fn usage() -> u8 {
     let _ = io::stderr().write_all(USAGE.as_bytes());
+    #[cfg(feature = "spikes")]
+    let _ = io::stderr().write_all(SPIKE_USAGE.as_bytes());
     EXIT_USAGE
+}
+
+#[cfg(feature = "spikes")]
+fn spike(result: io::Result<String>) -> u8 {
+    match result.and_then(|text| bus::print(&text)) {
+        Ok(()) => EXIT_OK,
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "kensa-helper: {error}");
+            EXIT_FAILURE
+        }
+    }
 }
 
 fn self_test() -> u8 {
@@ -154,6 +190,16 @@ mod tests {
     fn parses_the_two_commands() {
         assert_eq!(parse_args(["--version"]), Command::Version);
         assert_eq!(parse_args(["self-test"]), Command::SelfTest);
+    }
+
+    #[test]
+    #[cfg(feature = "spikes")]
+    fn parses_the_two_spikes() {
+        assert_eq!(parse_args(["spike-units"]), Command::SpikeUnits);
+        assert_eq!(
+            parse_args(["spike-transient-unit"]),
+            Command::SpikeTransientUnit
+        );
     }
 
     #[test]

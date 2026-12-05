@@ -9,5 +9,6 @@ __pycache__/
 .#*
 /.vscode/
 /po/kensa.pot
+/build/flatpak/cargo-sources.json
 **/tmp/
 /.cache/

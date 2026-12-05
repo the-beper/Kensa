@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Kensa contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The notices every build of Kensa installs under share/licenses/io.github.the_beper.kensa/. One path per line, from the repository root; # lines are skipped and paths must not contain spaces (the shell readers split on white space). Each file is installed by its file name, so two entries must not share a name. crate-licenses.txt has the notices of the crates the helper links (build/crate_licenses.py). A crate under Apache-2.0 needs LICENSES/Apache-2.0.txt (reuse download Apache-2.0) and a line for it here.
+# Read by CMakeLists.txt and build/flatpak/test-flatpak.sh.
+LICENSE
+THIRD_PARTY.md
+third_party/crate-licenses.txt

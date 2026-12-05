@@ -11,7 +11,7 @@ usage() {
 usage: build/check.sh [gates|build]
 
   gates   the checks that need no build: C++ and Rust format, cppcheck, metainfo and desktop file, translations, Python tests, REUSE, shell scripts, workflows and pins
-  build   Clippy, the Rust tests, the CMake build with its tests, and qmllint
+  build   Clippy, the Rust tests, the crate licenses, the CMake build with its tests, and qmllint
 
 With no argument both phases run, the gates first. CI runs them as two jobs side by side.
 EOF
@@ -87,6 +87,11 @@ if [ "$phase" != gates ]; then
 
     step "Rust tests"
     cargo test --locked --all-features
+
+    step "Crate licenses"
+    # The notices of the linked crates, shipped with the app, must match Cargo.lock
+    cargo fetch --locked
+    python3 build/crate_licenses.py --check
 
     step "Build and tests"
     # One build tree per checkout, so that worktrees never share one; build/stress.sh runs the tests of this tree
