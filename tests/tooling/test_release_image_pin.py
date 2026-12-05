@@ -288,7 +288,7 @@ class ReleaseImagePinTest(unittest.TestCase):
         for name in ("build/flatpak/build-flatpak.sh", "build/flatpak/test-flatpak.sh"):
             with self.subTest(script=name):
                 self.assertIn(f"image={LOCAL}\n", (ROOT / name).read_text(encoding="utf-8"))
-        index = split_jobs((WORKFLOWS / "images.yml").read_text(encoding="utf-8"))["flatpak-index"]
+        index = split_jobs((WORKFLOWS / "images.yml").read_text(encoding="utf-8"))["index"]
         join = next(step for step in steps_of(index) if "imagetools create" in run_of(step))
         self.assertEqual(env_of(join)["TAG"], LOCAL.rsplit(":", 1)[1])
 
@@ -313,6 +313,8 @@ class WorkflowImagePinTest(unittest.TestCase):
             with self.subTest(workflow=path.name):
                 for reference in re.findall(r"\S+:fedora45\b", without_comments(path.read_text(encoding="utf-8"))):
                     allowed = reference.startswith("localhost/") or (not PINNED and path.name == "ci.yml" and reference == BUILD_TAG)
+                    # The manual bench workflow names the arm64 tag until the index digest is pinned (the regex stops at the arch suffix)
+                    allowed = allowed or (path.name == "bench.yml" and reference == BUILD_TAG)
                     self.assertTrue(allowed, f"{reference} names the mutable tag")
 
     def test_ci_build_jobs_share_one_image(self) -> None:
@@ -394,7 +396,7 @@ class WorkflowImagePinTest(unittest.TestCase):
         text = (WORKFLOWS / "images.yml").read_text(encoding="utf-8")
         self.assertNotIn("packages: write", without_comments(text.split("\njobs:\n", 1)[0]))
         jobs = split_jobs(text)
-        self.assertEqual(set(jobs), {"build", "flatpak-index"})
+        self.assertEqual(set(jobs), {"build", "index"})
         for name, job in jobs.items():
             with self.subTest(job=name):
                 self.assertEqual(permissions_of(job), {"contents": "read", "packages": "write"})
@@ -402,28 +404,29 @@ class WorkflowImagePinTest(unittest.TestCase):
         self.assertIn("- if: github.ref == 'refs/heads/main'\n        uses: docker/login-action@", build)
         self.assertEqual(re.findall(r"^\s+push: (.*)$", build, flags=re.MULTILINE), ["${{ github.ref == 'refs/heads/main' }}"])
         # Every step of the index job logs in or pushes: the job itself runs on main only
-        self.assertEqual(condition_of(jobs["flatpak-index"]), "${{ !cancelled() && github.ref == 'refs/heads/main' }}")
+        self.assertEqual(condition_of(jobs["index"]), "${{ !cancelled() && github.ref == 'refs/heads/main' }}")
 
-    def test_the_flatpak_image_is_one_index_of_two_native_builds(self) -> None:
+    def test_each_image_is_one_index_of_two_native_builds(self) -> None:
         jobs = split_jobs((WORKFLOWS / "images.yml").read_text(encoding="utf-8"))
-        build, index = jobs["build"], jobs["flatpak-index"]
+        build, index = jobs["build"], jobs["index"]
         self.assertRegex(build, r"(?m)^    runs-on: \$\{\{ matrix\.runner \}\}$")
         rows = matrix_rows(build)
-        flatpak = sorted((row["arch"], row["runner"], row["tag"]) for row in rows if row["image"] == "kensa-flatpak")
-        self.assertEqual(flatpak, [("amd64", "ubuntu-24.04", "fedora45-amd64"), ("arm64", "ubuntu-24.04-arm", "fedora45-arm64")])
-        # kensa-build stays amd64: check and gates run on x86_64 alone
-        for row in rows:
-            if row["image"] != "kensa-flatpak":
-                with self.subTest(row=row):
-                    self.assertEqual(row["runner"], "ubuntu-24.04")
-                    self.assertNotIn("arch", row)
-        self.assertRegex(build, r"(?m)^      flatpak_amd64: \$\{\{ steps\.leg\.outputs\.amd64 \}\}$")
-        self.assertRegex(build, r"(?m)^      flatpak_arm64: \$\{\{ steps\.leg\.outputs\.arm64 \}\}$")
+        for image in ("kensa-build", "kensa-flatpak"):
+            with self.subTest(image=image):
+                legs = sorted((row["arch"], row["runner"], row["tag"]) for row in rows if row["image"] == image)
+                self.assertEqual(legs, [("amd64", "ubuntu-24.04", "fedora45-amd64"), ("arm64", "ubuntu-24.04-arm", "fedora45-arm64")])
+        # The output of a leg is named by the key of its image and its arch, and the index job reads the two of its own image
+        keys = {row["image"]: row["key"] for row in rows}
+        self.assertEqual(keys, {"kensa-build": "build", "kensa-flatpak": "flatpak"})
+        for key in keys.values():
+            for arch in ("amd64", "arm64"):
+                self.assertRegex(build, rf"(?m)^      {key}_{arch}: \$\{{\{{ steps\.leg\.outputs\.{key}_{arch} \}}\}}$")
+        self.assertEqual({row["image"]: row["key"] for row in matrix_rows(index)}, keys)
         self.assertEqual(needs_of(index), ["build"])
         join = next(step for step in steps_of(index) if "imagetools create" in run_of(step))
-        self.assertEqual(env_of(join)["AMD64"], "${{ needs.build.outputs.flatpak_amd64 }}")
-        self.assertEqual(env_of(join)["ARM64"], "${{ needs.build.outputs.flatpak_arm64 }}")
-        self.assertEqual(env_of(join)["IMAGE"], "ghcr.io/the-beper/kensa-flatpak")
+        self.assertEqual(env_of(join)["AMD64"], "${{ needs.build.outputs[format('{0}_amd64', matrix.key)] }}")
+        self.assertEqual(env_of(join)["ARM64"], "${{ needs.build.outputs[format('{0}_arm64', matrix.key)] }}")
+        self.assertEqual(env_of(join)["IMAGE"], "ghcr.io/the-beper/${{ matrix.image }}")
         self.assertIn('docker buildx imagetools create --tag "$IMAGE:$TAG" "$IMAGE@$AMD64" "$IMAGE@$ARM64"', run_of(join))
         self.assertIn(">> \"$GITHUB_STEP_SUMMARY\"", run_of(join))
 
@@ -432,7 +435,7 @@ class WorkflowImagePinTest(unittest.TestCase):
         script = textwrap.dedent(run_of(steps_of(split_jobs(CI)["required"])[0]))
         body = re.search(r"<<'PY'\n(.*?)\nPY\n", script, flags=re.DOTALL).group(1)
         needs = {"changes": {"result": "success", "outputs": {"code": "false", "packaging": "false", "images": flag, "gates": "false"}}}
-        needs.update({name: {"result": "skipped"} for name in ("gates", "check", "deny", "flatpak")})
+        needs.update({name: {"result": "skipped"} for name in ("gates", "check", "deny", "flatpak", "portability")})
         needs["images"] = {"result": result}
         done = subprocess.run([sys.executable, "-I", "-c", body], env={"NEEDS": json.dumps(needs)}, capture_output=True, text=True, check=False)
         return done.returncode

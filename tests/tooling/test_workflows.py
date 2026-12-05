@@ -15,7 +15,7 @@ CI = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
 RUNNER = "ubuntu-24.04"
 ARM_RUNNER = "ubuntu-24.04-arm"
 # The jobs that build per arch, by workflow: the only ones that may run on the arm runner
-ARM_JOBS = {"ci.yml": {"flatpak"}, "images.yml": {"build"}}
+ARM_JOBS = {"ci.yml": {"flatpak", "portability"}, "images.yml": {"build"}, "bench.yml": {"bench"}}
 FLATPAK_ARCHES = {"x86_64": RUNNER, "aarch64": ARM_RUNNER}
 CONTAINERFILE = (ROOT / "build/Containerfile").read_text(encoding="utf-8")
 CHECK = (ROOT / "build/check.sh").read_text(encoding="utf-8")
@@ -133,8 +133,11 @@ class Workflows(unittest.TestCase):
             self.assertRegex(step, r"(?m)^          key: flatpak-state-v\d+-\$\{\{ matrix\.arch \}\}-")
         self.assertRegex(restore, r"(?m)^          restore-keys: flatpak-state-v\d+-\$\{\{ matrix\.arch \}\}-")
         uploads = [step for step in steps_of(job) if "uses: actions/upload-artifact@" in step]
-        self.assertEqual([with_of(step)["name"] for step in uploads], ["Kensa-${{ matrix.arch }}.flatpak"])
+        self.assertEqual([with_of(step)["name"] for step in uploads], ["Kensa-${{ matrix.arch }}.flatpak", "kensa-helper-${{ matrix.arch }}"])
         self.assertEqual(with_of(uploads[0])["path"], "dist/Kensa-${{ matrix.arch }}.flatpak")
+        # The helper of the portability job is the one in the repository this leg built
+        self.assertEqual(with_of(uploads[1])["path"], "dist/helper/kensa-helper")
+        self.assertLess(step_index(steps_of(job), "build/flatpak/build-flatpak.sh"), step_index(steps_of(job), "build/flatpak/extract-helper.sh dist/helper"))
         smoke = next(step for step in steps_of(job) if "build/flatpak/test-flatpak.sh" in run_of(step))
         self.assertEqual(run_of(smoke).strip(), 'build/flatpak/test-flatpak.sh "dist/Kensa-$ARCH.flatpak"')
         self.assertEqual(env_of(smoke), {"ARCH": "${{ matrix.arch }}"})
@@ -158,6 +161,42 @@ class Workflows(unittest.TestCase):
         self.assertNotIn("|| true", script)
         self.assertIn("--user-exceptions", script)
         self.assertNotIn("--exceptions-repo", script)
+
+    def test_the_portability_job_checks_the_helper_of_each_flatpak_leg_on_its_native_runner(self) -> None:
+        job = split_jobs(CI)["portability"]
+        self.assertEqual(needs_of(job), ["changes", "flatpak"])
+        self.assertEqual(condition_of(job), "needs.changes.outputs.packaging == 'true'")
+        self.assertEqual({row["arch"]: row["runner"] for row in matrix_rows(job)}, FLATPAK_ARCHES)
+        self.assertRegex(job, r"(?m)^      fail-fast: false$")
+        self.assertEqual(permissions_of(job), {"contents": "read"})
+        steps = steps_of(job)
+        self.assertEqual(with_of(next(step for step in steps if "actions/checkout@" in step))["persist-credentials"], "false")
+        download = next(step for step in steps if "uses: actions/download-artifact@" in step)
+        self.assertEqual(with_of(download)["name"], "kensa-helper-${{ matrix.arch }}")
+        # The path of the binary reaches the scripts through the environment, never through the shell text
+        for mode in ("elf", "run"):
+            step = next(step for step in steps if f"build/ci/portability.sh {mode} " in run_of(step))
+            self.assertEqual(run_of(step).strip(), f'build/ci/portability.sh {mode} "$HELPER"')
+            self.assertEqual(env_of(step), {"HELPER": "${{ runner.temp }}/helper/kensa-helper"})
+        self.assertLess(step_index(steps, "portability.sh elf"), step_index(steps, "portability.sh run"))
+        script = (ROOT / "build/ci/portability.sh").read_text(encoding="utf-8")
+        for image in ("fedora:45", "debian:stable-slim", "ubuntu:22.04", "alpine:latest"):
+            self.assertIn(image, script)
+        self.assertNotIn("|| true", script)
+
+    def test_the_bench_workflow_is_manual_read_only_and_on_the_arm_runner(self) -> None:
+        text = (WORKFLOWS / "bench.yml").read_text(encoding="utf-8")
+        triggers = without_comments(text.split("\njobs:\n", 1)[0])
+        self.assertRegex(triggers, r"(?m)^on:\n  workflow_dispatch:\n")
+        self.assertNotIn("pull_request", triggers)
+        self.assertNotIn("schedule", triggers)
+        self.assertRegex(triggers, r"(?m)^permissions: \{\}$")
+        job = split_jobs(text)["bench"]
+        self.assertEqual(runners_of(job), {ARM_RUNNER})
+        self.assertEqual(permissions_of(job), {"contents": "read", "packages": "read"})
+        self.assertNotIn("secrets.", job)
+        self.assertEqual(with_of(next(step for step in steps_of(job) if "actions/checkout@" in step))["persist-credentials"], "false")
+        self.assertRegex(job, r"(?m)^        shell: bash$")
 
     def test_only_the_prune_job_may_write_actions(self) -> None:
         writers = {name for name, job in split_jobs(CI).items() if re.search(r"^      actions: write$", job, flags=re.MULTILINE)}
@@ -202,8 +241,11 @@ class Workflows(unittest.TestCase):
         for tool in LINTERS:
             with self.subTest(tool=tool):
                 self.assertRegex(CONTAINERFILE, rf"(?m)^ARG {tool}_VERSION=\d+\.\d+\.\d+$")
-                self.assertRegex(CONTAINERFILE, rf"(?m)^ARG {tool}_SHA256=(?!0{{64}})[0-9a-f]{{64}}$")
-                check = CONTAINERFILE.index(f'echo "${tool}_SHA256  ')
+                # One checksum per arch, since the image is built natively on both
+                sums = [re.search(rf"(?m)^ARG {tool}_SHA256_{arch}=((?!0{{64}})[0-9a-f]{{64}})$", CONTAINERFILE) for arch in ("X86_64", "AARCH64")]
+                self.assertTrue(all(sums))
+                self.assertNotEqual(sums[0].group(1), sums[1].group(1))
+                check = CONTAINERFILE.index(f'echo "${tool.lower()}_sha  ')
                 self.assertIn("| sha256sum -c -", CONTAINERFILE[check:].split("\n", 1)[0])
                 unpack = CONTAINERFILE.index("tar ", check)
                 self.assertLess(check, unpack)
@@ -218,8 +260,10 @@ class Workflows(unittest.TestCase):
 
     def test_rustup_init_is_checked_before_it_runs(self) -> None:
         self.assertRegex(CONTAINERFILE, r"(?m)^ARG RUSTUP_VERSION=\d+\.\d+\.\d+$")
-        self.assertRegex(CONTAINERFILE, r"(?m)^ARG RUSTUP_SHA256=(?!0{64})[0-9a-f]{64}$")
-        check = CONTAINERFILE.index('echo "$RUSTUP_SHA256  $dir/rustup-init" | sha256sum -c -')
+        sums = [re.search(rf"(?m)^ARG RUSTUP_SHA256_{arch}=((?!0{{64}})[0-9a-f]{{64}})$", CONTAINERFILE) for arch in ("X86_64", "AARCH64")]
+        self.assertTrue(all(sums))
+        self.assertNotEqual(sums[0].group(1), sums[1].group(1))
+        check = CONTAINERFILE.index('echo "$rustup_sha  $dir/rustup-init" | sha256sum -c -')
         self.assertLess(check, CONTAINERFILE.index('"$dir/rustup-init" -y'))
         self.assertIn("https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/", CONTAINERFILE)
 
