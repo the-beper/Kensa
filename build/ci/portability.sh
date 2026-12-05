@@ -55,6 +55,15 @@ scan_summary() { # scan_summary REPORT
     printf 'Scan of %s processes on this %s runner: median %s ms, 95th percentile %s ms, over %s scans\n' "$processes" "$(uname -m)" "$median" "$p95" "$runs"
 }
 
+# The podman of the Ubuntu 24.04 runners has no --retry: three tries, 10 s apart
+pull() {
+    for try in 1 2 3; do
+        podman pull --quiet "$1" >/dev/null && return 0
+        [ "$try" = 3 ] || sleep 10
+    done
+    return 1
+}
+
 in_container() { # in_container IMAGE ARGS...
     image=$1
     shift
@@ -78,7 +87,7 @@ run() {
     summary=$(scan_summary "$report")
 
     for image in $images; do
-        podman pull --quiet --retry 3 "$image" >/dev/null || fail "cannot pull $image"
+        pull "$image" || fail "cannot pull $image"
         version=$(in_container "$image" --version) || fail "the --version of the helper failed in $image"
         report=$(in_container "$image" self-test) || fail "the self-test of the helper failed in $image: $report"
         check_report "$image" "$report" "$version"
