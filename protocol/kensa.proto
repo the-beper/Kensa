@@ -18,7 +18,7 @@ message Envelope {
   }
 }
 
-// The first frame, sent by the helper; the limits it announces are the only copy of those values
+// The first frame, sent by the helper; the frame caps it announces are the only copy of those values, and Capabilities.sandboxed tells host from sandbox
 message Hello {
   uint32 version_major = 1;
   uint32 version_minor = 2;
@@ -27,6 +27,22 @@ message Hello {
   uint32 max_frame_to_helper = 4;
   uint32 max_frame_from_helper = 5;
   Capabilities capabilities = 6;
+  uint32 pid = 7;
+  // the process name the helper set for itself
+  bytes process_name = 8;
+  // whether the helper closed fd 4, its own file
+  bool fd4_closed = 9;
+  // the inode check of --host-path against /proc/self/exe
+  HostPathCheck host_path_check = 10;
+  // the helper's version string, such as 0.0.1
+  string version = 11;
+}
+
+enum HostPathCheck {
+  HOST_PATH_CHECK_UNCHECKED = 0;
+  HOST_PATH_CHECK_SAME = 1;
+  HOST_PATH_CHECK_DIFFERENT = 2;
+  HOST_PATH_CHECK_MISSING = 3;
 }
 
 // What the helper probed at start; the app maps it to features

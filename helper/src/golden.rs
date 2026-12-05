@@ -246,6 +246,11 @@ fn hello() -> Envelope {
             build: "0123456789abcdef".to_owned(),
             max_frame_to_helper: MAX_FRAME_TO_HELPER,
             max_frame_from_helper: MAX_FRAME_FROM_HELPER,
+            pid: 4242,
+            process_name: b"kensa-helper".to_vec(),
+            fd4_closed: true,
+            host_path_check: v1::HostPathCheck::Same.into(),
+            version: "0.0.1".to_owned(),
             capabilities: Some(v1::Capabilities {
                 sandboxed: false,
                 euid: 1000,
@@ -359,12 +364,17 @@ pub fn render(envelope: &Envelope) -> String {
         Some(Body::Hello(h)) => {
             line!(
                 out,
-                "hello version={}.{} build={} max_frame_to_helper={} max_frame_from_helper={}",
+                "hello version={}.{} version_string={} build={} max_frame_to_helper={} max_frame_from_helper={} pid={} process_name={} fd4_closed={} host_path_check={}",
                 h.version_major,
                 h.version_minor,
+                text(h.version.as_bytes()),
                 text(h.build.as_bytes()),
                 h.max_frame_to_helper,
-                h.max_frame_from_helper
+                h.max_frame_from_helper,
+                h.pid,
+                text(&h.process_name),
+                u8::from(h.fd4_closed),
+                h.host_path_check
             );
             if let Some(c) = &h.capabilities {
                 let controllers: Vec<String> =

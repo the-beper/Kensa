@@ -137,9 +137,12 @@ inline QString render(const kensa::v1::Envelope &envelope)
     if (envelope.hasHello()) {
         const kensa::v1::Hello &h = envelope.hello();
         s << "hello version=" << h.versionMajor() << '.' << h.versionMinor()
+          << " version_string=" << text(h.version().toUtf8())
           << " build=" << text(h.build().toUtf8())
           << " max_frame_to_helper=" << h.maxFrameToHelper()
-          << " max_frame_from_helper=" << h.maxFrameFromHelper() << '\n';
+          << " max_frame_from_helper=" << h.maxFrameFromHelper() << " pid=" << h.pid()
+          << " process_name=" << text(h.processName()) << " fd4_closed=" << flag(h.fd4Closed())
+          << " host_path_check=" << int(h.hostPathCheck()) << '\n';
         if (h.hasCapabilities()) {
             const kensa::v1::Capabilities &c = h.capabilities();
             QStringList controllers;
