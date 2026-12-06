@@ -140,7 +140,7 @@ class RepoConsistency(unittest.TestCase):
 
     def test_directly_invoked_shell_scripts_are_executable(self) -> None:
         scripts = (
-            "build/build-env.sh", "build/check.sh", "build/dev-run.sh", "build/stress.sh", "build/ci/changes.sh", "build/ci/portability.sh", "build/flatpak/extract-helper.sh",
+            "build/build-env.sh", "build/check.sh", "build/dev-run.sh", "build/live-check.sh", "build/stress.sh", "build/ci/changes.sh", "build/ci/portability.sh", "build/flatpak/extract-helper.sh",
             "build/flatpak/build-flatpak.sh", "build/flatpak/test-flatpak.sh", "build/flatpak/lint-flatpak.sh",
             "build/release/pull-pinned-image.sh", "po/extract.sh",
         )
