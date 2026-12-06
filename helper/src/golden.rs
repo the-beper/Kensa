@@ -752,15 +752,20 @@ fn the_recorded_frames_keep_their_redaction() {
         let Some(Body::Sample(sample)) = envelope.body else {
             panic!("{name} is not a sample");
         };
-        for user in &sample.users {
+        // The messages name a position, never the value: a user name that slipped through the redaction must not reach a log
+        for (index, user) in sample.users.iter().enumerate() {
             let user_name = String::from_utf8_lossy(&user.name);
             assert!(
                 user_name == "root" || numbered(&user_name, "user", ""),
-                "{user_name}"
+                "{name}: user {index} is not redacted"
             );
         }
         for p in &sample.new_processes {
-            assert!(p.uid <= 1000, "uid {}", p.uid);
+            assert!(
+                p.uid <= 1000,
+                "{name}: the uid of slot {} is above 1000",
+                p.slot
+            );
             let comm = String::from_utf8_lossy(&p.comm).into_owned();
             let own = format!("/usr/bin/{comm}");
             assert!(p.exe.is_empty() || p.exe == own.as_bytes(), "exe of {comm}");
