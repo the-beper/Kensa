@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The C++ side of the contract: every golden frame of protocol/golden decodes and serialises back to the bytes the Rust side wrote, the schema id is the hash of the schema file, the frames split with their caps, and the store applies the samples as the diff the models need and refuses what is inconsistent
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QtTest>
 
@@ -69,15 +70,6 @@ QByteArray varint(quint64 value)
 QByteArray lenField(char tag, const QByteArray &content)
 {
     return QByteArray(1, tag) + varint(quint64(content.size())) + content;
-}
-
-QByteArray repeated(const char *entry, size_t count)
-{
-    QByteArray out;
-    for (size_t i = 0; i < count; ++i) {
-        out.append(entry, 2);
-    }
-    return out;
 }
 
 // The scan on a whole envelope; a string builder does not convert to a view
@@ -730,6 +722,11 @@ class ProtocolTest : public QObject {
                 return scan(atPath(row.path, content));
             };
             const size_t max = row.max;
+            // a field arrives only with a wire type it can have; fixed-width values do not exist in a Sample
+            const QByteArray fixed32 = tagOf(row.field, 5) + QByteArray(4, '\0');
+            const QByteArray fixed64 = tagOf(row.field, 1) + QByteArray(8, '\0');
+            QVERIFY2(!passes(fixed32), what.constData());
+            QVERIFY2(!passes(fixed64), what.constData());
             switch (row.shape) {
             case Entries: {
                 const QByteArray entry = fieldOf(row.field, QByteArray());
@@ -761,7 +758,21 @@ class ProtocolTest : public QObject {
                 const QByteArray half =
                     fieldOf(row.field, QByteArray(qsizetype(max) / 2 + 1, '\0'));
                 QVERIFY2(!passes(half + half), what.constData());
-                // so do the bytes of varints that never end
+                // so do the bytes: the entries of this chunk are within the limit and their bytes are not
+                if (row.shape == Packed32) {
+                    const QByteArray wide("\x80\x80\x80\x80\x80\x00", 6);
+                    QVERIFY2(!passes(fieldOf(row.field, wide.repeated(qsizetype(max)))),
+                             what.constData());
+                    QVERIFY2(passes(fieldOf(row.field, wide.repeated(qsizetype(max) / 6))),
+                             what.constData());
+                }
+                // a chunk that ends inside a varint, and a varint of more than 10 bytes
+                QVERIFY2(!passes(fieldOf(row.field, QByteArray("\x80", 1))), what.constData());
+                QVERIFY2(!passes(fieldOf(row.field, QByteArray("\x00\x81", 2))), what.constData());
+                QVERIFY2(!passes(fieldOf(row.field, QByteArray(10, '\x80') + QByteArray(1, '\0'))),
+                         what.constData());
+                QVERIFY2(passes(fieldOf(row.field, QByteArray(9, '\x80') + QByteArray(1, '\x01'))),
+                         what.constData());
                 QVERIFY2(
                     !passes(fieldOf(row.field, QByteArray(qsizetype(perEntry * max) + 1, '\x80'))),
                     what.constData());
@@ -830,6 +841,71 @@ class ProtocolTest : public QObject {
         kensa::ProtobufDecoder decoder;
         QVERIFY(!decoder.applyEnvelope(store, sampleBytes(unknown.repeated(17))));
         QVERIFY(!decoder.applyEnvelope(store, QByteArray("\xba\x80\x80\x80\x10\x00", 6)));
+        QCOMPARE(store.liveCount(), 0);
+    }
+
+    // QtProtobuf reads a packed array with an iterator that ends with the frame, so a chunk that ends inside a varint must not reach it: the bytes after it would be read as entries
+    void aPackedChunkThatEndsInsideAVarintIsRefusedBeforeDecoding()
+    {
+        kensa::SampleStore store;
+        kensa::ProtobufDecoder decoder;
+        const QByteArray hostile =
+            fieldOf(9, fieldOf(3, QByteArray("\x80", 1)))
+            + fieldOf(7, fieldOf(8, QByteArray(qsizetype(kensa::LocalFrameCap) - 4096, '\0')));
+        QVERIFY(hostile.size() < qsizetype(kensa::LocalFrameCap));
+        QVERIFY(!scan(fieldOf(3, hostile)));
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(!decoder.applyEnvelope(store, fieldOf(3, hostile)));
+        // refused on the wire, without a pass over the megabytes that follow
+        QVERIFY2(timer.elapsed() < 500, qPrintable(QString::number(timer.elapsed())));
+        QCOMPARE(store.liveCount(), 0);
+        QVERIFY(store.rows().empty());
+        // a varint of 11 bytes in a packed array of a sample
+        QVERIFY(!decoder.applyEnvelope(
+            store,
+            fieldOf(3, fieldOf(9, fieldOf(3, QByteArray(10, '\x80') + QByteArray(1, '\0'))))));
+        // and whole varints pass to a store that applies them
+        kensa::v1::Sample sample;
+        sample.setAdded({info(0, 1)});
+        kensa::v1::Columns columns = columnsOf({0});
+        columns.setPrivateKib({1ULL << 63});
+        sample.setColumns(columns);
+        QVERIFY(decoder.applyEnvelope(store, envelopeOf(sample)));
+        QCOMPARE(store.rows().at(0).privateKib, uint64_t(1) << 63);
+    }
+
+    // A known field with another wire type than its own would be skipped by a scan that took it for opaque, and read as fields by a decoder that did not check the type
+    void aKnownFieldArrivesOnlyWithItsOwnWireType()
+    {
+        kensa::SampleStore store;
+        kensa::ProtobufDecoder decoder;
+        const QByteArray added = fieldOf(7, fieldOf(1, QByteArray("\x01", 1)));
+        const QByteArray many = added.repeated(qsizetype(kensa::SampleStore::MaxSlots) + 1);
+        // the Sample's seq (a varint) as a length-delimited field that holds more entries than the limit
+        QVERIFY(!scan(atPath({}, fieldOf(1, many))));
+        QVERIFY(!decoder.applyEnvelope(store, atPath({}, fieldOf(1, many))));
+        QVERIFY(!scan(atPath({}, tagOf(1, 5) + QByteArray(4, '\0'))));
+        QVERIFY(!scan(atPath({}, tagOf(2, 1) + QByteArray(8, '\0'))));
+        // the scalars of a message with no row, as the wrong type, in every kind of message of the table
+        const QList<QPair<QList<quint32>, quint32>> scalars = {
+            {{}, 1},      {{}, 3},      {{4}, 1},     {{4}, 14},    {{4, 5}, 1},  {{14, 2}, 1},
+            {{14, 2}, 4}, {{14, 4}, 1}, {{14, 4}, 3}, {{14, 6}, 1}, {{14, 1}, 3}, {{14, 1}, 5},
+        };
+        for (const auto &scalar : scalars) {
+            QVERIFY2(!scan(atPath(scalar.first, fieldOf(scalar.second, QByteArray()))),
+                     qPrintable(QString::number(scalar.second)));
+        }
+        // an entry's text (bytes) as a varint, and its numbers as bytes
+        for (const quint32 list : {7u, 10u}) {
+            QVERIFY(scan(atPath({}, fieldOf(list, fieldOf(7, QByteArray("p", 1))))));
+            QVERIFY(!scan(atPath({}, fieldOf(list, tagOf(7, 0) + QByteArray(1, '\0')))));
+            QVERIFY(!scan(atPath({}, fieldOf(list, fieldOf(1, QByteArray("\x01", 1))))));
+            QVERIFY(!scan(atPath({}, fieldOf(list, tagOf(2, 5) + QByteArray(4, '\0')))));
+        }
+        QVERIFY(!scan(atPath({}, fieldOf(5, tagOf(2, 0) + QByteArray(1, '\0')))));
+        QVERIFY(!scan(
+            atPath({}, fieldOf(6, fieldOf(1, QByteArray()) + tagOf(1, 1) + QByteArray(8, '\0')))));
         QCOMPARE(store.liveCount(), 0);
     }
 

@@ -46,21 +46,30 @@ struct FieldLimit {
 struct Message {
     quint32 maxField = 0;
     std::span<const FieldLimit> fields;
+    // the fields without a row that are length-delimited (bytes); every other known field without a row is a varint
+    quint32 lengthDelimited = 0;
 };
+
+constexpr quint32 bit(quint32 field)
+{
+    return quint32(1) << field;
+}
 
 constexpr size_t MaxRows = 16;
 // The unknown fields a frame may carry in all: a helper of this schema sends none
 constexpr size_t MaxUnknown = 16;
 
-template <size_t N> constexpr Message message(quint32 maxField, const FieldLimit (&rows)[N])
+template <size_t N>
+constexpr Message message(quint32 maxField, const FieldLimit (&rows)[N],
+                          quint32 lengthDelimited = 0)
 {
     static_assert(N <= MaxRows, "the scan keeps one counter per row of a table");
-    return {maxField, std::span<const FieldLimit>(rows)};
+    return {maxField, std::span<const FieldLimit>(rows), lengthDelimited};
 }
 
-constexpr Message leaf(quint32 maxField)
+constexpr Message leaf(quint32 maxField, quint32 lengthDelimited = 0)
 {
-    return {maxField, {}};
+    return {maxField, {}, lengthDelimited};
 }
 
 constexpr size_t Slots = SampleStore::MaxSlots;
@@ -71,13 +80,13 @@ constexpr Message memoryMessage = leaf(16);
 constexpr Message diskValuesMessage = leaf(5);
 constexpr Message netValuesMessage = leaf(3);
 constexpr Message gpuValuesMessage = leaf(7);
-constexpr Message processInfoMessage = leaf(12);
-constexpr Message appMessage = leaf(6);
-constexpr Message userMessage = leaf(2);
-constexpr Message diskInfoMessage = leaf(8);
-constexpr Message gpuInfoMessage = leaf(9);
+constexpr Message processInfoMessage = leaf(12, bit(7) | bit(8) | bit(9) | bit(10));
+constexpr Message appMessage = leaf(6, bit(2) | bit(3) | bit(4) | bit(5));
+constexpr Message userMessage = leaf(2, bit(2));
+constexpr Message diskInfoMessage = leaf(8, bit(2) | bit(3));
+constexpr Message gpuInfoMessage = leaf(9, bit(2) | bit(3) | bit(4));
 constexpr Message cacheMessage = leaf(3);
-constexpr Message addressMessage = leaf(2);
+constexpr Message addressMessage = leaf(2, bit(1));
 
 constexpr FieldLimit systemRows[] = {
     {3, Kind::Packed32, Cpus},
@@ -114,12 +123,12 @@ constexpr FieldLimit cpuRows[] = {
     {2, Kind::Packed32, Cpus},
     {6, Kind::Entries, SampleStore::MaxCaches, &cacheMessage},
 };
-constexpr Message cpuMessage = message(8, cpuRows);
+constexpr Message cpuMessage = message(8, cpuRows, bit(1));
 
 constexpr FieldLimit netRows[] = {
     {7, Kind::Entries, SampleStore::MaxAddresses, &addressMessage},
 };
-constexpr Message netInfoMessage = message(10, netRows);
+constexpr Message netInfoMessage = message(10, netRows, bit(2));
 
 constexpr FieldLimit deviceRows[] = {
     {1, Kind::Nested, 0, &cpuMessage}, {2, Kind::Entries, DeviceCap, &diskInfoMessage},
@@ -211,6 +220,26 @@ template <typename F> bool forEachField(QByteArrayView data, F &&f)
     return true;
 }
 
+// The body of a packed array holds whole varints of at most 10 bytes: QtProtobuf reads a packed array with an iterator that ends with the frame, not with the chunk, so a varint that is cut by the end of its chunk would be read on into the next field
+bool wellFormedVarints(QByteArrayView body)
+{
+    if (body.isEmpty()) {
+        return true;
+    }
+    if (body.back() & 0x80) {
+        return false;
+    }
+    int run = 0;
+    for (const char byte : body) {
+        run = (byte & 0x80) ? run + 1 : 0;
+        // the tenth byte of a varint has no continuation
+        if (run >= 10) {
+            return false;
+        }
+    }
+    return true;
+}
+
 struct Scan {
     size_t unknown = 0;
 };
@@ -246,7 +275,7 @@ bool within(QByteArrayView data, const Message &message, Scan &scan)
                 if (wire == 0) {
                     return ++count.entries <= limit.max;
                 }
-                if (wire != 2) {
+                if (wire != 2 || !wellFormedVarints(body)) {
                     return false;
                 }
                 // a varint takes at most 5 bytes for 32 bits and 10 for 64
@@ -264,8 +293,8 @@ bool within(QByteArrayView data, const Message &message, Scan &scan)
                 return false;
             }
         }
-        // a field of the schema that needs no bound
-        return true;
+        // a field of the schema that needs no bound arrives with its own wire type: a decoder that skipped the check would read the body of an opaque field as fields, and the limits would not hold
+        return field != 0 && wire == ((message.lengthDelimited >> field) & 1 ? 2 : 0);
     });
 }
 
