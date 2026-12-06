@@ -14,6 +14,7 @@ This page covers building, checking and packaging Kensa, and the working rules. 
 - [Checks](#checks)
 - [UI tests](#ui-tests)
 - [Flatpak](#flatpak)
+- [Live checks](#live-checks)
 - [Translations](#translations)
 - [How to work here](#how-to-work-here)
 
@@ -30,6 +31,7 @@ This page covers building, checking and packaging Kensa, and the working rules. 
 | `build/build-env.sh` | Runs any command in that image: the only supported way to build and check locally |
 | `build/check.sh` | Every automated check, in two phases (gates, build) |
 | `build/dev-run.sh`, `build/dev.Containerfile` | Runs the development build on the desktop, or renders the window into PNG files |
+| `build/live-check.sh` | The checks a person runs on a desktop session with the installed Flatpak ([Live checks](#live-checks)) |
 | `build/stress.sh` | Repeats tests to find the ones that fail now and then |
 | `build/flatpak/` | The Flatpak image (`Containerfile`), the manifest (`io.github.the_beper.kensa.yml`), the runtime pins (`runtime-pins.conf`), the build, smoke-test, lint and helper-extraction (`extract-helper.sh`) scripts, and the check of the static glibc fallback (`gnu-static-fallback.sh`) |
 | `build/crate_licenses.py`, `build/license-files.txt`, `third_party/` | The generator of the crate notices `third_party/crate-licenses.txt`, and the list of the license files every build installs under `share/licenses/` |
@@ -198,6 +200,30 @@ The manifest grants only `--socket=wayland`, `--socket=fallback-x11`, `--share=i
 `lint-flatpak.sh` runs Flathub's `flatpak-builder-lint`, pinned by digest, on the metainfo and on the repository the build exported. Any error fails it, and so does any warning it does not accept. It accepts three findings: `metainfo-missing-screenshots`, because the metainfo gets screenshots only once there are pages worth showing, `appstream-screenshots-not-mirrored-in-ostree`, because only Flathub's own build mirrors screenshots into the repository, and `finish-args-flatpak-spawn-access`, because starting `kensa-helper` on the host is the design ([SECURITY.md](SECURITY.md#host-access)). The check that the app id's GitHub URL answers needs the network and the public repository.
 
 CI's `flatpak` job pulls the `kensa-flatpak` image by the `flatpak_image_sha256` of `runtime-pins.conf` (`build/release/pull-pinned-image.sh`), then builds, smoke-tests and lints each architecture natively, x86_64 on `ubuntu-24.04` and aarch64 on `ubuntu-24.04-arm`, without emulation. It also copies the helper out of the repository it exported (`build/flatpak/extract-helper.sh`), and the `portability` job takes it from there on the same runner: `build/ci/portability.sh elf` fails on a program interpreter, a shared library or, on aarch64, segments that are not aligned to 64 KiB, and `build/ci/portability.sh run` runs `--version` and `self-test` on the runner and in fedora:45, debian:stable-slim, ubuntu:22.04 and alpine:latest containers (their tags float on purpose) and writes the cost of a scan on the runner to the job summary. Both scripts run locally too, on a binary built with `cargo build --profile helper --target x86_64-unknown-linux-musl` (`elf` in the build image, `run` on the host with rootless podman). Locally the scripts build for the host's architecture only. To try a bundle on a desktop, install it as a user installation: `flatpak install --user <bundle>`.
+
+## Live checks
+
+Some checks need a real desktop session and cannot run in CI or in a container: the start of the helper through the Flatpak session helper under SELinux or AppArmor, a restart, an update while Kensa runs, a removed grant, the polkit dialog of `pkexec`, the systemd client on the real buses, and the look of the prototype pages. A person runs `build/live-check.sh` on the host (it needs the installed Flatpak, so it never runs in the build container), and it writes one line per check to the terminal and to a report: `PASS`, `FAIL`, `SKIP`, `INFO`, or `LOOK` for what only eyes can judge, with the answer given. The relevant lines of Kensa's log follow as an appendix, `$HOME` is written as `~`, and no user name, host name or machine id is. The report is `dist/live-check-<date>-<time>.txt` in a checkout and `kensa-live-check-<date>-<time>.txt` in the current folder elsewhere (`--report FILE` picks another).
+
+```sh
+build/live-check.sh --bundle dist/Kensa-x86_64.flatpak --pkexec --spikes build    # a checkout; add --update-bundle FILE and --visual as needed
+build/live-check.sh --help
+```
+
+| Step | What it checks |
+| --- | --- |
+| `env` | The distribution, kernel, desktop and session type, SELinux and AppArmor, and the version and commit of the installed Kensa (information only) |
+| `start` | Kensa started offscreen starts the helper on the host through its file: the launcher's log, the helper's hello (mode `host`, own file closed, host path same), its `comm`, no descriptor on the helper file, and `flatpak-session-helper` as its parent. A fallback to the app path is a failure that names the error (the SELinux or AppArmor case) |
+| `restart` | A helper killed on the host comes back with a new PID, on the host |
+| `update` | With `--update-bundle`: another bundle is installed over the running Kensa, and the killed helper restarts; the launcher's log lines are recorded |
+| `grant` | With the grant `--talk-name=org.freedesktop.Flatpak` removed by a user override, the helper runs in the sandbox; with it restored, back on the host. The user override is saved first and restored on any exit |
+| `pkexec` | With `--pkexec`: `act term` through `pkexec` from the host and from the sandbox, and a refused `act kill` of PID 1, each behind a polkit dialog; you say whether the dialog showed the command line |
+| `spikes` | With `--spikes`: the two systemd spike commands on the real buses, and no `kensa-spike-*` unit left behind |
+| `visual` | With `--visual`, in a checkout on Wayland: the prototype pages through `build/dev-run.sh`, with your answers about the held order, and your preferred edge mode and the rebuild time at scale 1 and 2 and in a light and a dark theme |
+
+`--only STEP,...` runs some of them. The script refuses to run as root, touches only the user installation and the user overrides of Kensa (never the system installation or a remote), and stops the Kensa it starts at the end and on an interrupt. Kensa must not be running when it starts, since a second launch hands over to the first. If the KDE runtime is missing it prints the install command and stops. It reads the launcher's log lines of `src/core/HostLauncher.cpp`, so a change of those messages changes the script and `tests/tooling/test_live_check.py`, which runs it against a fake `flatpak`; only a real run shows how the real Flatpak, SELinux and the polkit agent answer.
+
+In a virtual machine there is no checkout: copy `build/live-check.sh` and the bundle in, install Flatpak and the KDE runtime there, and run `sh live-check.sh --bundle Kensa-x86_64.flatpak --pkexec` (add `--spikes FILE` with a helper built with the `spikes` feature). The steps that need a checkout are skipped, and the report lands in the current folder.
 
 ## Translations
 
