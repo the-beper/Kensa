@@ -17,13 +17,13 @@ Runs on a real desktop session the checks that the tests and CI cannot make, aga
 Usage: build/live-check.sh [--bundle FILE] [--update-bundle FILE] [--pkexec] [--spikes FILE|build] [--visual] [--only STEP,...] [--report FILE]
   --bundle FILE         first install this bundle as a user installation (flatpak install --user -y FILE)
   --update-bundle FILE  also check an update while Kensa runs: another bundle is installed over the running one
-  --pkexec              also run the pkexec checks: three of them, each asks for an administrator password in the session's polkit dialog
+  --pkexec              also run the pkexec checks: three calls, each behind an administrator password in the session's polkit dialog. This runs the helper file of the installed Kensa as root (the system installation's when there is one, else the user installation's, a file you can write to): use it only with a bundle you built or trust
   --spikes FILE         also check the systemd client with a kensa-helper built with the `spikes` Cargo feature; "build" builds it in a checkout
   --visual              also open the prototype pages and ask what you see (checkout and Wayland session only)
   --only STEP,...       run only these steps: env, start, restart, update, grant, pkexec, spikes, visual
   --report FILE         where to write the report (default: dist/live-check-<date>-<time>.txt in a checkout, kensa-live-check-<date>-<time>.txt in the current folder elsewhere)
 
-One line per check (PASS, FAIL, SKIP, INFO, or LOOK for what only eyes can judge, with your answer) is printed and written to the report, followed by the relevant lines of Kensa's log; $HOME is written as ~, and no user name, host name or machine id is. The exit status is 1 when a check failed and 2 for a wrong call. Kensa must not be running when the script starts, and a Kensa that the script starts is stopped at the end or when you interrupt it. A Flatpak override of Kensa that the grant step changes is restored from a copy.
+One line per check (PASS, FAIL, SKIP, INFO, or LOOK for what only eyes can judge, with your answer) is printed and written to the report, followed by the relevant lines of Kensa's log. $HOME is written as ~, and the machine id, the user name, the full name of the account and the host name are replaced where they stand as whole words: read the report before you share it. The exit status is 1 when a check failed and 2 for a wrong call or a refusal (root, another run in progress, a grant override left by an interrupted run, a report that cannot be written, --spikes build without a checkout). Kensa must not be running when the script starts, and a Kensa that the script starts is stopped at the end or when you interrupt it. A Flatpak override of Kensa that the grant step changes is restored from a copy.
 USAGE
 }
 
@@ -92,8 +92,6 @@ stamp=$(date +%Y%m%d-%H%M%S)
 if [ -z "$report" ]; then
     if [ "$checkout" = 1 ]; then report=$root/dist/live-check-$stamp.txt; else report=$PWD/kensa-live-check-$stamp.txt; fi
 fi
-mkdir -p "$(dirname "$report")"
-: > "$report"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/kensa-live-check.XXXXXX")
 failed=0
@@ -107,6 +105,12 @@ override_file=${FLATPAK_USER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/flatpak}/
 override_dirty=0
 had_override=0
 appendix_done=0
+started=0
+lock_held=0
+lock_dir=
+reinstalled=0
+helper_ppid=
+helper_start=
 kensa_started=0
 missing_reported=0
 installation=
@@ -114,7 +118,7 @@ inst_flag=
 answer=
 text=
 
-# A line with a name of the user, the machine or the system replaced; the generic words (the distribution, the desktop) stay, whatever the names are
+# Whole-word names of the user, the account's full name and the host are replaced; the generic words (the distribution, the desktop) stay, whatever the names are
 ere() { printf '%s' "$1" | sed 's/[][(){}.*+?^$|\\/]/\\&/g'; }
 osrelease=/etc/os-release
 [ -r "$osrelease" ] || osrelease=/usr/lib/os-release
@@ -129,27 +133,38 @@ os_id=$(printf '%s\n' "$os_info" | sed -n 1p)
 os_name=$(printf '%s\n' "$os_info" | sed -n 2p)
 os_version=$(printf '%s\n' "$os_info" | sed -n 3p)
 generic=$(printf '%s %s %s %s user users admin test kensa flatpak localhost' "$os_id" "${XDG_CURRENT_DESKTOP:-}" "${XDG_SESSION_TYPE:-}" "$(uname -s)" | tr 'A-Z:' 'a-z ')
+user_name=$(id -un 2>/dev/null || true)
+account=$(getent passwd "$user_name" 2>/dev/null || grep "^$user_name:" /etc/passwd 2>/dev/null || true)
+full_name=$(printf '%s\n' "$account" | head -n 1 | cut -d: -f5 | cut -d, -f1)
+names=$tmp/names
+{
+    printf 'user:%s\n' "$user_name"
+    printf 'host:%s\n' "$(cat /proc/sys/kernel/hostname 2>/dev/null || true)"
+    printf 'name:%s\n' "$full_name"
+    for word in $full_name; do printf 'name:%s\n' "$word"; done
+} > "$names"
 scrub=$tmp/scrub.sed
 {
     case ${HOME:-} in
     '' | /) ;;
     *) printf 's/%s/~/g\n' "$(ere "$HOME")" ;;
     esac
-    for pair in "user:$(id -un 2>/dev/null || true)" "host:$(cat /proc/sys/kernel/hostname 2>/dev/null || true)"; do
+    while IFS= read -r pair; do
         name=${pair#*:}
         lower=$(printf '%s' "$name" | tr 'A-Z' 'a-z')
         case " $generic " in
         *" $lower "*) continue ;;
         esac
-        if [ "${#name}" -ge 4 ]; then
+        if [ "${#name}" -ge 2 ]; then
             printf 's/(^|[^A-Za-z0-9_-])%s([^A-Za-z0-9_-]|$)/\\1<%s>\\2/g\n' "$(ere "$name")" "${pair%%:*}"
         fi
-    done
+    done < "$names"
     machine=$(cat /etc/machine-id 2>/dev/null || true)
     if [ -n "$machine" ]; then printf 's/%s/<machine-id>/g\n' "$(ere "$machine")"; fi
 } > "$scrub"
 
-scrubbed() { sed -E -f "$scrub"; }
+# Two passes, since a match consumes the character after it and so hides an adjacent occurrence from the first
+scrubbed() { sed -E -f "$scrub" | sed -E -f "$scrub"; }
 say() {
     line=$(printf '%s\n' "$1" | scrubbed)
     printf '%s\n' "$line"
@@ -182,12 +197,30 @@ ask_text() {
     return 0
 }
 
+# Every flatpak call whose output is parsed runs in the C locale
+fpc() { LC_ALL=C flatpak "$@"; }
+
 # Field N (3 or later) of /proc/PID/stat, counted after the last ')' because the name may hold spaces and brackets
 stat_field() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f$(($2 - 2)); }
 comm_of() { cat "/proc/$1/comm" 2>/dev/null || true; }
 alive() {
     state=$(stat_field "$1" 3)
     [ -n "$state" ] && [ "$state" != Z ]
+}
+# A signal goes only to a child of this script, so a PID that was reused by another process is never hit
+signal_child() {
+    if [ -n "$2" ] && [ "$(stat_field "$2" 4)" = "$$" ]; then kill -s "$1" "$2" 2> /dev/null || true; fi
+    return 0
+}
+# The helper that said hello: same name, same parent and same start time as when the hello was read
+helper_ours() {
+    [ -n "$helper_pid" ] && [ "$(comm_of "$helper_pid")" = kensa-helper ] \
+        && [ "$(stat_field "$helper_pid" 4)" = "$helper_ppid" ] && [ "$(stat_field "$helper_pid" 22)" = "$helper_start" ]
+}
+running_instance() { fpc ps --columns=application 2> /dev/null | grep -qx "$app"; }
+reap_kensa() {
+    if [ -n "$kensa_pid" ]; then wait "$kensa_pid" 2> /dev/null || true; fi
+    kensa_pid=
 }
 
 appendix() {
@@ -203,41 +236,44 @@ appendix() {
 
 stop_kensa() {
     if [ -n "$kensa_pid" ]; then
-        kill "$kensa_pid" 2>/dev/null || true
+        signal_child TERM "$kensa_pid"
         n=0
         while alive "$kensa_pid" && [ "$n" -lt 8 ]; do
             sleep 1
             n=$((n + 1))
         done
-        kill -KILL "$kensa_pid" 2>/dev/null || true
-        wait "$kensa_pid" 2>/dev/null || true
-        kensa_pid=
+        signal_child KILL "$kensa_pid"
+        reap_kensa
     fi
-    # The host helper ends with the app; the PID is read from its hello and only a process that still is a helper is killed
+    # The host helper ends with the app; it is killed only while it is still the process that said hello
     if [ -n "$helper_pid" ]; then
         n=0
-        while [ "$(comm_of "$helper_pid")" = kensa-helper ] && [ "$n" -lt 3 ]; do
+        while helper_ours && [ "$n" -lt 3 ]; do
             sleep 1
             n=$((n + 1))
         done
-        if [ "$(comm_of "$helper_pid")" = kensa-helper ]; then kill -KILL "$helper_pid" 2>/dev/null || true; fi
+        if helper_ours; then kill -s KILL "$helper_pid" 2> /dev/null || true; fi
         helper_pid=
     fi
     # A second launch hands over to a running instance, so the next start waits until the session has none
     if [ "$kensa_started" = 1 ]; then
         kensa_started=0
         n=0
-        while flatpak ps --columns=application 2>/dev/null | grep -qx "$app" && [ "$n" -lt 8 ]; do
+        while running_instance && [ "$n" -lt 8 ]; do
             sleep 1
             n=$((n + 1))
         done
+        if running_instance; then
+            fpc kill "$app" > /dev/null 2>&1 || true
+            sleep 1
+        fi
     fi
 }
 
 drop_sleeps() {
     for pid in $sleep_pids; do
-        kill "$pid" 2>/dev/null || true
-        wait "$pid" 2>/dev/null || true
+        signal_child TERM "$pid"
+        wait "$pid" 2> /dev/null || true
     done
     sleep_pids=
 }
@@ -252,17 +288,20 @@ restore_override() {
     fi
 }
 
+# A signal that arrives while this runs must not stop it half way
 cleanup() {
     status=$?
-    trap - EXIT INT TERM HUP
+    trap '' INT TERM HUP QUIT
+    trap - EXIT
+    restore_override
     stop_kensa
     drop_sleeps
-    restore_override
-    if [ "$appendix_done" = 0 ]; then
+    if [ "$started" = 1 ] && [ "$appendix_done" = 0 ]; then
         say ""
         say "stopped before the end: the report is partial"
         appendix
     fi
+    if [ "$lock_held" = 1 ]; then rm -rf "$lock_dir"; fi
     rm -rf "$tmp"
     exit "$status"
 }
@@ -270,6 +309,26 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+trap 'exit 131' QUIT
+
+# One run at a time, and never on top of the grant override of an interrupted run, which a later run would save as the original
+runtime_dir=${XDG_RUNTIME_DIR:-}
+[ -d "$runtime_dir" ] || die "no XDG_RUNTIME_DIR: run this inside the desktop session"
+lock_dir=$runtime_dir/kensa-live-check
+if ! mkdir "$lock_dir" 2> /dev/null; then
+    other=$(cat "$lock_dir/pid" 2> /dev/null || true)
+    if [ -z "$other" ] || [ -d "/proc/$other" ]; then
+        die "another run of this script holds $lock_dir (PID ${other:-unknown}): wait for it, or remove the folder when none is running"
+    fi
+    rm -rf "$lock_dir"
+    mkdir "$lock_dir" 2> /dev/null || die "cannot take the lock $lock_dir"
+fi
+lock_held=1
+echo "$$" > "$lock_dir/pid"
+if grep -qs 'org\.freedesktop\.Flatpak=none' "$override_file"; then
+    die "$override_file already removes the host grant, probably from an interrupted run: restore it with: flatpak override --user --talk-name=org.freedesktop.Flatpak $app"
+fi
+{ mkdir -p "$(dirname "$report")" && printf '' > "$report"; } 2> /dev/null || die "cannot write the report $report"
 
 finish() {
     say ""
@@ -301,7 +360,12 @@ read_hello() {
     h_name=$(printf '%s' "$line" | sed -n 's/.*, name \([^,]*\), own file .*/\1/p')
     h_own=$(printf '%s' "$line" | sed -n 's/.*, own file \([^,]*\), host path .*/\1/p')
     h_host=$(printf '%s' "$line" | sed -n 's/.*, host path \(.*\)$/\1/p')
-    if [ "$h_mode" = host ] && [ -n "$h_pid" ]; then helper_pid=$h_pid; fi
+    helper_pid=
+    if [ "$h_mode" = host ] && [ -n "$h_pid" ]; then
+        helper_pid=$h_pid
+        helper_ppid=$(stat_field "$h_pid" 4)
+        helper_start=$(stat_field "$h_pid" 22)
+    fi
     return 0
 }
 
@@ -318,7 +382,7 @@ start_route() {
 start_kensa() {
     log=$tmp/kensa-$1.log
     : > "$log"
-    if flatpak ps --columns=application 2>/dev/null | grep -qx "$app"; then
+    if running_instance; then
         fail "$1" "Kensa is already running in this session, and a second launch would hand over to it: close it and run again"
         return 1
     fi
@@ -329,12 +393,15 @@ start_kensa() {
     return 0
 }
 
-# Waits for the hello that comes after BEFORE hellos in $log: 0 when it came, 1 when SECONDS passed, 2 when Kensa ended
+# Waits for a hello after the first COUNT ones in LOG: 0 when it came, 1 when SECONDS passed, 2 when Kensa ended; usage: wait_hello LOG COUNT SECONDS
 wait_hello() {
     n=0
     while :; do
-        [ "$(hello_count "$log")" -le "$2" ] || return 0
-        alive "$kensa_pid" || return 2
+        [ "$(hello_count "$1")" -le "$2" ] || return 0
+        if [ -z "$kensa_pid" ] || ! alive "$kensa_pid"; then
+            reap_kensa
+            return 2
+        fi
         [ "$n" -lt "$3" ] || return 1
         sleep 1
         n=$((n + 1))
@@ -363,17 +430,17 @@ detect_install() {
     version=
     commit=
     for kind in user system; do
-        if flatpak info "--$kind" "$app" > "$tmp/info.out" 2>/dev/null; then
+        if fpc info "--$kind" "$app" > "$tmp/info.out" 2> /dev/null; then
             installation=$kind
             inst_flag=--$kind
             version=$(sed -n 's/^ *Version: *//p' "$tmp/info.out" | head -n 1)
-            commit=$(sed -n 's/^ *Commit: *//p' "$tmp/info.out" | head -n 1)
+            commit=$(fpc info "--$kind" --show-commit "$app" 2> /dev/null | head -n 1)
             break
         fi
     done
     return 0
 }
-installed_location() { flatpak info "$inst_flag" --show-location "$app" 2>/dev/null | tail -n 1; }
+installed_location() { fpc info "$1" --show-location "$app" 2> /dev/null | tail -n 1; }
 
 require_kensa() {
     [ -z "$installation" ] || return 0
@@ -404,22 +471,27 @@ ensure_running() {
 }
 
 kill_helper() {
-    if [ "$(comm_of "$1")" != kensa-helper ]; then
-        fail "$2" "PID $1 is not a kensa-helper on this host, so it is not killed"
+    if ! helper_ours; then
+        fail "$1" "the helper ${helper_pid:-?} is no longer the kensa-helper that said hello (it ended, or the PID is not the host's): not killed"
         return 1
     fi
-    kill -KILL "$1" 2> /dev/null || true
+    kill -s KILL "$helper_pid" 2> /dev/null || true
     return 0
 }
 
+# Installs a bundle for the user; a failed plain install is tried again with --reinstall, which is an uninstall plus install and not an update
 install_bundle() {
+    reinstalled=0
     out=$tmp/install.out
-    if flatpak install --user -y "$1" > "$out" 2>&1 < /dev/null; then return 0; fi
-    if grep -qi 'already installed' "$out"; then
-        info "$2" "already installed: installing again with --reinstall"
-        if flatpak install --user -y --reinstall "$1" > "$out" 2>&1 < /dev/null; then return 0; fi
+    if fpc install --user --noninteractive --bundle "$1" > "$out" 2>&1 < /dev/null; then return 0; fi
+    first=$(tail -n 3 "$out" | oneline)
+    if fpc install --user --noninteractive --reinstall --bundle "$1" > "$tmp/reinstall.out" 2>&1 < /dev/null; then
+        reinstalled=1
+        info "$2" "the plain install failed ($first), so the bundle was installed again with --reinstall"
+        return 0
     fi
-    fail "$2" "flatpak install failed: $(tail -n 3 "$out" | oneline)"
+    cat "$tmp/reinstall.out" >> "$out"
+    fail "$2" "flatpak install failed: $first"
     if grep -q 'org\.kde\.Platform' "$out"; then runtime_stop "$out"; fi
     return 1
 }
@@ -432,13 +504,17 @@ host_process_checks() {
         return 0
     fi
     if [ "$comm" = kensa-helper ]; then pass "helper comm" "$comm"; else fail "helper comm" "$comm, expected kensa-helper"; fi
-    if [ -d "/proc/$pid/fd" ]; then
-        targets=$(ls -l "/proc/$pid/fd" 2>/dev/null | sed -n 's/.* -> //p')
-        count=$(printf '%s\n' "$targets" | grep -c . || true)
+    if listing=$(ls -l "/proc/$pid/fd" 2> /dev/null); then
+        targets=$(printf '%s\n' "$listing" | sed -n 's/.* -> //p')
+    else
+        targets=
+    fi
+    count=$(printf '%s' "$targets" | grep -c . || true)
+    if [ "$count" -eq 0 ]; then
+        fail "helper descriptors" "cannot list the descriptors of $pid, or it has none (a live helper holds at least its socket)"
+    else
         leaked=$(printf '%s\n' "$targets" | grep -F 'libexec/kensa-helper' | head -n 1 || true)
         if [ -z "$leaked" ]; then pass "helper descriptors" "none of its $count descriptors links to the helper file"; else fail "helper descriptors" "a descriptor links to $leaked"; fi
-    else
-        fail "helper descriptors" "cannot read /proc/$pid/fd"
     fi
     parent=$(stat_field "$pid" 4)
     parent_comm=$(comm_of "$parent")
@@ -483,22 +559,27 @@ step_start() {
     await_hello start 40 0 || return 0
     read_hello "$log"
     route=$(start_route "$log")
+    why=$(host_failure_text "$log")
     case $route in
-    file) pass "start through the file" "the log says: starting the helper on the host through its file" ;;
-    apppath) fail "start through the file" "the start through the helper's file failed and Kensa fell back to the app path (the SELinux or AppArmor case: look for a denial in the system log as an administrator): $(host_failure_text "$log")" ;;
-    *) fail "start on the host" "Kensa did not start the helper on the host: $(host_failure_text "$log")" ;;
+    file)
+        if [ -z "$why" ]; then
+            pass "start through the file" "the log says: starting the helper on the host through its file, and shows no failure"
+        else
+            fail "start through the file" "the log shows a failure: $why"
+        fi
+        ;;
+    apppath) fail "start through the file" "the start through the helper's file failed and Kensa fell back to the app path (the SELinux or AppArmor case: look for a denial in the system log as an administrator): $why" ;;
+    *) fail "start on the host" "Kensa did not start the helper on the host: $why" ;;
     esac
-    want_own=closed
-    if [ "$route" = apppath ]; then want_own=absent; fi
     problems=
     if [ "$h_mode" != host ]; then problems="$problems mode '$h_mode' (want host);"; fi
     if [ "$h_name" != kensa-helper ]; then problems="$problems name '$h_name' (want kensa-helper);"; fi
-    if [ "$h_own" != "$want_own" ]; then problems="$problems own file '$h_own' (want $want_own);"; fi
+    if [ "$h_own" != closed ]; then problems="$problems own file '$h_own' (want closed);"; fi
     if [ "$h_host" != same ]; then problems="$problems host path '$h_host' (want same);"; fi
     if [ -z "$problems" ]; then
         pass "hello" "the helper $h_pid answers: version $h_version, mode host, name $h_name, own file $h_own, host path $h_host"
     else
-        fail "hello" "the helper ${h_pid:-?} answers:$problems"
+        fail "hello" "the helper ${h_pid:-?} answers:$problems${why:+ the log says: $why}"
     fi
     if [ "$h_mode" = host ]; then host_process_checks "$h_pid"; fi
     return 0
@@ -513,7 +594,7 @@ step_restart() {
     fi
     old=$h_pid
     before=$(hello_count "$log")
-    kill_helper "$old" restart || return 0
+    kill_helper restart || return 0
     if await_hello restart 30 "$before"; then
         read_hello "$log"
         if [ "$h_pid" != "$old" ] && [ "$h_mode" = host ]; then
@@ -542,12 +623,15 @@ step_update() {
     fi
     old=$h_pid
     old_commit=$commit
-    old_location=$(installed_location)
+    old_location=$(installed_location "$inst_flag")
     install_bundle "$update_bundle" "update" || return 0
     detect_install
     if [ "$commit" = "$old_commit" ]; then
         fail "update" "the commit did not change: the bundle is the one that was installed"
         return 0
+    fi
+    if [ "$reinstalled" = 1 ]; then
+        info "update" "the bundle needed --reinstall, an uninstall plus install: the lines below do not show an update while Kensa runs"
     fi
     info "update" "installed commit $(printf '%s' "$old_commit" | cut -c1-12) replaced by $(printf '%s' "$commit" | cut -c1-12) while Kensa ran"
     if [ -d "$old_location" ]; then
@@ -557,7 +641,7 @@ step_update() {
     fi
     lines=$(wc -l < "$log" | tr -d ' ')
     before=$(hello_count "$log")
-    kill_helper "$old" "update restart" || return 0
+    kill_helper "update restart" || return 0
     if await_hello "update restart" 30 "$before"; then
         read_hello "$log"
         if [ "$h_pid" != "$old" ] && [ "$h_mode" = host ]; then
@@ -608,10 +692,11 @@ step_grant() {
     if start_kensa grant-restored && await_hello "grant restored" 40 0; then
         read_hello "$log"
         route=$(start_route "$log")
-        if [ "$h_mode" = host ] && [ "$route" = file ]; then
+        why=$(host_failure_text "$log")
+        if [ "$h_mode" = host ] && [ "$route" = file ] && [ -z "$why" ]; then
             pass "grant restored" "the helper $h_pid is back on the host through its file"
         else
-            fail "grant restored" "mode '$h_mode', start $route: $(host_failure_text "$log")"
+            fail "grant restored" "mode '$h_mode', start $route: $why"
         fi
     fi
     stop_kensa
@@ -670,16 +755,25 @@ step_pkexec() {
         skip "pkexec" "pkexec is not installed"
         return 0
     fi
-    helper=$(installed_location)/files/libexec/kensa-helper
-    if [ ! -x "$helper" ]; then
-        fail "pkexec" "no executable helper at $helper"
+    # Root runs this file: the system installation's is not writable by the user, so it comes first
+    helper=
+    for kind in system user; do
+        if fpc info "--$kind" "$app" > /dev/null 2>&1; then
+            helper=$(installed_location "--$kind")/files/libexec/kensa-helper
+            helper_kind=$kind
+            break
+        fi
+    done
+    if [ -z "$helper" ] || [ ! -x "$helper" ]; then
+        fail "pkexec" "no executable helper at ${helper:-the installation}"
         return 0
     fi
-    note "Three polkit dialogs follow, each for one pkexec call: enter the administrator password, or cancel one to record a failure"
+    info "pkexec helper" "the $helper_kind installation's file, $helper"
+    note "The next calls run $helper, the file of the $helper_kind installation, as root through pkexec: go on only with a bundle you built or trust. Three polkit dialogs follow, one for each call: enter the administrator password, or cancel one to record a failure"
     pkexec_term "pkexec term from the host" host
     ask "Did the dialog show a command line ending with 'act term <pid> <start>'?"
     look "pkexec dialog shows the command line of the act call" "${answer:-no answer}"
-    ask_text "Type the command line the dialog showed (Enter to skip):"
+    ask_text "Type the command line the dialog showed, without your name, since polkit may show your full name next to the password field (Enter to skip):"
     if [ -n "$text" ]; then info "pkexec dialog text" "$text"; fi
     start_one=$(stat_field 1 22)
     note "A second dialog follows, for a call that must be refused"
@@ -710,7 +804,7 @@ step_spikes() {
         fi
         target=$(uname -m)-unknown-linux-musl
         note "Building the helper with the spikes feature: this takes a while"
-        if (cd "$root" && nice -n 19 build/build-env.sh cargo build --profile helper --target "$target" --features spikes -p kensa-helper) > "$tmp/spikes-build.log" 2>&1; then
+        if (cd "$root" && nice -n 19 ionice -c3 build/build-env.sh cargo build --locked --profile helper --target "$target" --features spikes -p kensa-helper) > "$tmp/spikes-build.log" 2>&1; then
             bin=$root/target/$target/helper/kensa-helper
             info "spikes build" "built $target"
         else
@@ -826,10 +920,12 @@ cores_run() {
 }
 
 if ! command -v flatpak > /dev/null 2>&1; then
+    started=1
     fail "flatpak" "flatpak is missing, and every check needs it"
     finish
 fi
 
+started=1
 say "Kensa live checks"
 detect_install
 if [ -n "$bundle" ]; then
