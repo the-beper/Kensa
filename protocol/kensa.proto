@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The contract between the app and kensa-helper, one Envelope per frame (docs/architecture.md, Protocol)
-// A field number is never reused or retyped and a removed field becomes reserved; additions raise the minor version in Hello; text from the host (comm, cmdline, paths, user names) travels as bytes
+// Until the 0.1.0 tag the schema may change freely; from that tag on a field number is never reused or retyped, a removed field becomes reserved and additions raise the minor version in Hello; text from the host (comm, cmdline, paths, user names) travels as bytes
 syntax = "proto3";
 
 package kensa.v1;
@@ -83,6 +83,7 @@ message Configure {
 // The app has applied the sample with this seq
 message Ack { uint64 seq = 1; }
 
+// The app applies a sample in this order: users, apps_gone, apps, gone, added, changed, columns, io, gpu, devices (gone before info), system
 message Sample {
   uint64 seq = 1;                      // 1, 2, 3 per connection
   uint64 monotonic_ns = 2;             // the helper's CLOCK_MONOTONIC at the start of the scan

@@ -25,7 +25,9 @@ const MAX_NET_NAME: usize = 16;
 
 /// What one sample may carry of command lines, paths, cgroups and app texts together
 pub const TEXT_BUDGET: usize = 4 * 1024 * 1024;
-/// An identity gets at most one changed record in this time
+/// The part of the text budget kept for app records: the text of rows, delivered or new, never takes it, so a backlog of deliveries cannot hold back a new app and the rows that name it
+const APP_RESERVE_DIVISOR: usize = 4;
+/// An identity gets at most one changed record in this time, except for the text that follows a pending record
 const MIN_CHANGE_INTERVAL_NS: u64 = 5_000_000_000;
 /// The bytes kept back for the key and length prefix of the three column messages and their packed arrays
 const COLUMNS_RESERVE: usize = 256;
@@ -261,7 +263,7 @@ struct SentRow {
     app_slot: u32,
     comm: Vec<u8>,
     text: SentText,
-    /// When the last record that was not a text delivery went out
+    /// When the last changed record went out, not counting the text that followed a pending record
     changed_at: Option<u64>,
 }
 
@@ -579,6 +581,8 @@ struct Work<'a> {
     /// How this sample changes the number of rows naming each app
     refs: HashMap<u32, isize>,
     known_apps: &'a BTreeMap<u32, v1::App>,
+    /// What the text of rows leaves of the text budget for app records
+    app_reserve: usize,
 }
 
 impl Work<'_> {
@@ -608,7 +612,8 @@ impl Work<'_> {
         text.spend(app_cost);
         let (info, sent) = match intent {
             Intent::Deliver(strings, _)
-                if text_len(strings) <= text.left() && budget.fits(text_len(strings)) =>
+                if text_len(strings) <= text.left().saturating_sub(self.app_reserve)
+                    && budget.fits(text_len(strings)) =>
             {
                 text.spend(text_len(strings));
                 (
@@ -702,7 +707,7 @@ impl SampleBuilder {
         self.rows.len()
     }
 
-    /// The sample for `table`, filled in the order of the frame budget: the header, `system` and devices; what leaves and the values of the rows the app holds, which always fit; new rows, the user's own first and then the oldest first, with their text while the text budget lasts; changed records; users
+    /// The sample for `table`, filled in the order of the frame budget: the header, `system` and devices; what leaves and the values of the rows the app holds, which always fit; the text that follows a pending record, oldest first; new rows, the user's own first and then the oldest first, with their text while the text budget lasts; the other changed records; apps; users
     pub fn build(&mut self, header: Header, table: &Table, config: &Config) -> Built {
         let mut built = Built {
             sample: v1::Sample {
@@ -791,6 +796,7 @@ impl SampleBuilder {
             sent_apps: BTreeMap::new(),
             refs: HashMap::new(),
             known_apps: &self.apps,
+            app_reserve: self.text_budget / APP_RESERVE_DIVISOR,
         };
         work.budget.spend(COLUMNS_RESERVE);
 
@@ -1452,14 +1458,37 @@ mod tests {
             cols.push(p, slot as u32);
         }
         let (columns, io, gpu) = cols.finish();
-        let on_the_wire = columns.map_or(0, |c| c.encoded_len())
-            + io.map_or(0, |c| c.encoded_len())
-            + gpu.map_or(0, |c| c.encoded_len());
-        assert!(on_the_wire >= counted);
-        assert!(
-            on_the_wire - counted <= COLUMNS_RESERVE,
-            "{on_the_wire} {counted}"
-        );
+        let on_the_wire = columns.as_ref().map_or(0, |c| c.encoded_len())
+            + io.as_ref().map_or(0, |c| c.encoded_len())
+            + gpu.as_ref().map_or(0, |c| c.encoded_len());
+        // each non-empty packed array adds its key and its length prefix to what the rows cost
+        let prefix = |payload: usize| match payload {
+            0 => 0,
+            _ => 1 + varint_len(payload as u64),
+        };
+        let varints = |values: &mut dyn Iterator<Item = u64>| prefix(values.map(varint_len).sum());
+        let mut prefixes = 0;
+        if let Some(c) = &columns {
+            prefixes += varints(&mut c.slot.iter().map(|&v| u64::from(v)));
+            prefixes += varints(&mut c.cpu_permille.iter().map(|&v| u64::from(v)));
+            prefixes += varints(&mut c.private_kib.iter().copied());
+            prefixes += varints(&mut c.swap_kib.iter().copied());
+            prefixes += varints(&mut c.threads.iter().map(|&v| u64::from(v)));
+            prefixes += prefix(c.state.len());
+            prefixes += varints(&mut c.nice.iter().map(|&v| zigzag32(v)));
+        }
+        if let Some(c) = &io {
+            prefixes += varints(&mut c.slot.iter().map(|&v| u64::from(v)));
+            prefixes += varints(&mut c.read_bps.iter().copied());
+            prefixes += varints(&mut c.write_bps.iter().copied());
+        }
+        if let Some(c) = &gpu {
+            prefixes += varints(&mut c.slot.iter().map(|&v| u64::from(v)));
+            prefixes += varints(&mut c.busy_permille.iter().map(|&v| u64::from(v)));
+        }
+        assert_eq!(on_the_wire, counted + prefixes);
+        // and the reserve covers the prefixes of every array of the three messages
+        assert!(prefixes <= COLUMNS_RESERVE);
     }
 
     #[test]
@@ -1741,6 +1770,116 @@ mod tests {
         }
         assert_eq!(at_seconds, [2, 7, 12, 17]);
         assert_eq!(last, b"n17");
+    }
+
+    #[test]
+    fn the_text_that_follows_a_pending_record_is_not_held_back_and_does_not_reset_the_limit() {
+        let mut builder = SampleBuilder::default();
+        let mut t = table([7]);
+        t.processes[0].text = Text::Pending;
+        next(&mut builder, at(1, 1), &t, &config());
+        t.processes[0].comm = b"renamed".to_vec();
+        let sample = next(&mut builder, at(2, 2), &t, &config());
+        assert_eq!(sample.changed.len(), 1);
+        // the text arrives 1 s after the change and goes out at once
+        t.processes[0].text = strings(b"x");
+        let sample = next(&mut builder, at(3, 3), &t, &config());
+        assert_eq!(sample.changed.len(), 1);
+        assert_eq!(sample.changed[0].text, i32::from(v1::TextState::Present));
+        // the delivery did not count as a change: the next one is due 5 s after the change at t=2
+        let mut at_seconds = Vec::new();
+        for seconds in 4..=8_u64 {
+            t.processes[0].comm = format!("n{seconds}").into_bytes();
+            let sample = next(&mut builder, at(seconds, seconds), &t, &config());
+            if !sample.changed.is_empty() {
+                at_seconds.push(seconds);
+            }
+        }
+        assert_eq!(at_seconds, [7]);
+    }
+
+    #[test]
+    fn a_static_change_that_comes_with_the_text_of_a_pending_row_is_still_limited() {
+        let mut builder = SampleBuilder::default();
+        let mut t = table([7]);
+        t.processes[0].text = Text::Pending;
+        next(&mut builder, at(1, 1), &t, &config());
+        t.processes[0].comm = b"first".to_vec();
+        let sample = next(&mut builder, at(2, 2), &t, &config());
+        assert_eq!(sample.changed.len(), 1);
+        t.processes[0].comm = b"second".to_vec();
+        t.processes[0].text = strings(b"x");
+        let mut at_seconds = Vec::new();
+        for seconds in 3..=7_u64 {
+            let sample = next(&mut builder, at(seconds, seconds), &t, &config());
+            if !sample.changed.is_empty() {
+                at_seconds.push(seconds);
+            }
+        }
+        assert_eq!(at_seconds, [7]);
+    }
+
+    #[test]
+    fn an_exec_of_a_row_with_text_is_limited_like_any_change() {
+        // an exec that renames the process, and one that only rewrites its command line
+        for renames in [true, false] {
+            let mut builder = SampleBuilder::default();
+            let mut t = table([7]);
+            next(&mut builder, at(1, 1), &t, &config());
+            t.processes[0].comm = b"renamed".to_vec();
+            let sample = next(&mut builder, at(2, 2), &t, &config());
+            assert_eq!(sample.changed.len(), 1);
+            // the exec comes 1 s later and waits until 5 s after the change, with the latest text
+            let mut at_seconds = Vec::new();
+            let mut last = Vec::new();
+            for seconds in 3..=7_u64 {
+                if renames {
+                    t.processes[0].comm = format!("exec{seconds}").into_bytes();
+                }
+                t.processes[0].text = strings(format!("exec{seconds}").as_bytes());
+                let sample = next(&mut builder, at(seconds, seconds), &t, &config());
+                if let Some(record) = sample.changed.first() {
+                    at_seconds.push(seconds);
+                    last = record.cmdline.clone();
+                }
+            }
+            assert_eq!(at_seconds, [7], "renames: {renames}");
+            assert_eq!(last, b"exec7");
+        }
+    }
+
+    #[test]
+    fn a_backlog_of_text_deliveries_does_not_hold_back_a_new_app_and_its_row() {
+        let text_budget = 100_000;
+        let mut builder = SampleBuilder::with_budgets(FRAME_BUDGET, text_budget);
+        // each text takes 24,990 bytes, so without a reserve four deliveries leave 40 bytes, less than an app record
+        let long = |pid: u32| {
+            let mut p = process(pid);
+            p.text = Text::Present(Strings::new(vec![b'a'; 24_986], Vec::new(), Vec::new()));
+            p
+        };
+        let mut t = Table {
+            processes: (0..20).map(long).collect(),
+            ..Table::default()
+        };
+        next(&mut builder, at(1, 1), &t, &config());
+        for seq in 2..=4_u32 {
+            let mut p = process(1000 + seq);
+            p.text = Text::Pending;
+            p.app_slot = seq - 1;
+            t.processes.push(p);
+            t.apps.push(app(seq - 1, 100));
+            let sample = next(
+                &mut builder,
+                at(u64::from(seq), u64::from(seq)),
+                &t,
+                &config(),
+            );
+            assert!(!sample.changed.is_empty(), "sample {seq} has no backlog");
+            assert_eq!(pids(&sample.added), [1000 + seq], "sample {seq}");
+            assert_eq!(sample.apps.len(), 1, "sample {seq}");
+            assert!(text_bytes(&sample.changed) <= text_budget - text_budget / APP_RESERVE_DIVISOR);
+        }
     }
 
     #[test]
