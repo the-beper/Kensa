@@ -12,7 +12,7 @@ Kirigami.ApplicationWindow {
     // Starts and supervises the helper; the application creates it
     required property HostLauncher helper
 
-    readonly property string overrideCommand: "flatpak override --user --talk-name=org.freedesktop.Flatpak io.github.the_beper.kensa"
+    readonly property string overrideCommand: "flatpak override --user --talk-name=org.freedesktop.Flatpak io.github.the_beper.Kensa"
 
     readonly property string issuesUrl: "https://github.com/the-beper/Kensa/issues"
 
@@ -113,7 +113,7 @@ Kirigami.ApplicationWindow {
                     visible: parent.height >= implicitHeight
                     anchors.centerIn: parent
                     width: parent.width
-                    icon.name: "io.github.the_beper.kensa"
+                    icon.name: "io.github.the_beper.Kensa"
                     text: KI18n.i18nc("@title the application name, shown above its description", "Kensa")
                     explanation: KI18n.i18nc("@info", "Task manager and system monitor, in early development")
                 }

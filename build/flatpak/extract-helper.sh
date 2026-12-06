@@ -27,7 +27,7 @@ out=$(cd "$1" && pwd)
 # ostree cat reads one file of a commit, with no checkout. The ref is the one build-flatpak.sh exports
 podman run --rm --security-opt label=disable -v "$repo:/repo:ro" -v "$out:/out" "$image" sh -c '
     set -eu
-    ref=app/io.github.the_beper.kensa/$(flatpak --default-arch)/stable
+    ref=app/io.github.the_beper.Kensa/$(flatpak --default-arch)/stable
     ostree --repo=/repo cat "$ref" /files/libexec/kensa-helper >/out/kensa-helper
     chmod 755 /out/kensa-helper
     [ -s /out/kensa-helper ] || { echo "the helper of $ref is empty" >&2; exit 1; }'

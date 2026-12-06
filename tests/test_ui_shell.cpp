@@ -31,7 +31,7 @@ class TestUiShell : public UiTestCase {
         QVERIFY(!explanation.isEmpty());
         auto *icon = placeholder->property("icon").value<QObject *>();
         QVERIFY(icon);
-        QCOMPARE(icon->property("name").toString(), QStringLiteral("io.github.the_beper.kensa"));
+        QCOMPARE(icon->property("name").toString(), QStringLiteral("io.github.the_beper.Kensa"));
         // Both texts are drawn, not only set
         QStringList shown;
         for (QQuickItem *candidate : allItems(placeholder)) {

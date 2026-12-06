@@ -13,14 +13,14 @@ import unittest
 
 
 SOURCE = Path(__file__).resolve().parents[2]
-MANIFEST = "build/flatpak/io.github.the_beper.kensa.yml"
+MANIFEST = "build/flatpak/io.github.the_beper.Kensa.yml"
 VERIFIER = "build/release/verify_flatpak_permissions.py"
 sys.path.insert(0, str(SOURCE / "build/release"))
 from verify_flatpak_permissions import SandboxError, check_manifest, check_metadata  # noqa: E402
 
 # Representative ``flatpak info --show-metadata`` for the reviewed manifest, including the grants the org.kde.Platform runtime adds
 INSTALLED = """[Application]
-name=io.github.the_beper.kensa
+name=io.github.the_beper.Kensa
 runtime=org.kde.Platform/x86_64/6.11
 sdk=org.kde.Sdk/x86_64/6.11
 command=kensa
@@ -124,7 +124,7 @@ class FlatpakSandboxPermissionsTest(unittest.TestCase):
     def test_identity_changes_are_rejected(self) -> None:
         original = self.manifest.read_text(encoding="utf-8")
         for old, new, error in (
-            ("app-id: io.github.the_beper.kensa", "app-id: org.example.Other", "app-id must be"),
+            ("app-id: io.github.the_beper.Kensa", "app-id: org.example.Other", "app-id must be"),
             ('runtime-version: "6.11"', 'runtime-version: "6.12"', "runtime-version must be"),
             ("sdk: org.kde.Sdk", "sdk: org.gnome.Sdk", "sdk must be"),
             ("command: kensa", "command: sh", "command must be"),
@@ -161,7 +161,7 @@ class FlatpakSandboxPermissionsTest(unittest.TestCase):
     def test_installed_app_identity_must_match(self) -> None:
         original = self.metadata.read_text(encoding="utf-8")
         for old, new in (
-            ("name=io.github.the_beper.kensa", "name=org.example.Other"),
+            ("name=io.github.the_beper.Kensa", "name=org.example.Other"),
             ("runtime=org.kde.Platform/x86_64/6.11", "runtime=org.kde.Platform/x86_64/6.12"),
             ("sdk=org.kde.Sdk/x86_64/6.11", "sdk=org.gnome.Sdk/x86_64/6.11"),
             ("command=kensa", "command=sh"),
@@ -258,7 +258,7 @@ class FlatpakSandboxPermissionsTest(unittest.TestCase):
 
     def test_corrupted_or_duplicated_installed_metadata_rejected(self) -> None:
         original = self.metadata.read_text(encoding="utf-8")
-        for corruption in (original + "\n[Application]\nname=other", original.replace("name=io.github.the_beper.kensa", "name=io.github.the_beper.kensa\nname=other"), "not-ini"):
+        for corruption in (original + "\n[Application]\nname=other", original.replace("name=io.github.the_beper.Kensa", "name=io.github.the_beper.Kensa\nname=other"), "not-ini"):
             with self.subTest(corruption=corruption[-30:]):
                 self.metadata.write_text(corruption, encoding="utf-8")
                 self.reject("invalid installed Flatpak metadata", with_metadata=True)

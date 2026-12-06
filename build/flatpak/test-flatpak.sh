@@ -32,7 +32,7 @@ if [ ! -e /run/.containerenv ]; then
         -v "$bundle:/bundle.flatpak:ro" -v "$root/build/flatpak/test-flatpak.sh:/test.sh:ro" \
         -v "$root/build/flatpak/runtime-pins.conf:/runtime-pins.conf:ro" \
         -v "$root/build/license-files.txt:/license-files.txt:ro" \
-        -v "$root/build/flatpak/io.github.the_beper.kensa.yml:/manifest.yml:ro" \
+        -v "$root/build/flatpak/io.github.the_beper.Kensa.yml:/manifest.yml:ro" \
         -v "$root/build/release/verify_flatpak_permissions.py:/verify-permissions.py:ro" \
         -v "$root/data/icons:/icons:ro" \
         "$image" sh -c 'mkdir -p -m 700 /run/user/0 && exec dbus-run-session -- /test.sh /bundle.flatpak'
@@ -54,7 +54,7 @@ assert_pins() {
 }
 assert_pins
 
-id=io.github.the_beper.kensa
+id=io.github.the_beper.Kensa
 fail() { echo "FAIL: $*" >&2; exit 1; }
 HOME=$(mktemp -d)
 export HOME

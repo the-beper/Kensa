@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 import sys
 
-APP_ID = "io.github.the_beper.kensa"
+APP_ID = "io.github.the_beper.Kensa"
 DEFAULT_MANIFEST = Path(__file__).resolve().parent.parent / "flatpak" / f"{APP_ID}.yml"
 IDENTITY = {
     "app-id": APP_ID,

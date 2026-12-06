@@ -4,7 +4,7 @@
 # Runs the checks that only a real desktop session can make on the installed Kensa and writes a report (see --help)
 set -eu
 
-app=io.github.the_beper.kensa
+app=io.github.the_beper.Kensa
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
 checkout=0

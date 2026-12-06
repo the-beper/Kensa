@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CHANNEL_URL = "https://static.rust-lang.org/dist/channel-rust-{version}.toml"
 TOOLCHAIN = ROOT / "rust-toolchain.toml"
 CONTAINERFILE = ROOT / "build/Containerfile"
-MANIFEST = ROOT / "build/flatpak/io.github.the_beper.kensa.yml"
+MANIFEST = ROOT / "build/flatpak/io.github.the_beper.Kensa.yml"
 CHANNEL_LINE = re.compile(r'^channel = "[^"]*"$', re.MULTILINE)
 CONTAINER_LINE = re.compile(r"^ARG RUST_TOOLCHAIN=\S+$", re.MULTILINE)
 

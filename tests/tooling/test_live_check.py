@@ -20,13 +20,13 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "build/live-check.sh"
-APP_ID = "io.github.the_beper.kensa"
+APP_ID = "io.github.the_beper.Kensa"
 COMMIT = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 NEW_COMMIT = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 
 # The log lines are the ones src/core/HostLauncher.cpp writes; the helper is a copy of sh named kensa-helper, started by a copy of sh named flatpak-session-helper, as on the host
 FAKE_FLATPAK = """#!/bin/sh
-app=io.github.the_beper.kensa
+app=io.github.the_beper.Kensa
 override=$HOME/.local/share/flatpak/overrides/$app
 echo "$*" >> "$FAKE_DIR/calls.log"
 commit=$(cat "$FAKE_DIR/commit" 2>/dev/null || echo "$FAKE_COMMIT")

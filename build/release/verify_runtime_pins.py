@@ -16,7 +16,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 PIN_FILE = ROOT / "build/flatpak/runtime-pins.conf"
-MANIFEST = ROOT / "build/flatpak/io.github.the_beper.kensa.yml"
+MANIFEST = ROOT / "build/flatpak/io.github.the_beper.Kensa.yml"
 TOOLCHAIN = ROOT / "rust-toolchain.toml"
 BUILD = ROOT / "build/flatpak/build-flatpak.sh"
 SMOKE = ROOT / "build/flatpak/test-flatpak.sh"

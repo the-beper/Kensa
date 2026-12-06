@@ -5,7 +5,7 @@ set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # The image of flatpak-builder-lint commit 46aac15c31e6290fc1b578ae9d40f93ae563336f (its tag on ghcr), an index of an amd64 and an arm64 image; bumped by hand
 image=ghcr.io/flathub/flatpak-builder-lint@sha256:3b30c3271880f14c9ba2a057795861c9dcfcc3322ab6e45d4d491311b232d9e7
-id=io.github.the_beper.kensa
+id=io.github.the_beper.Kensa
 
 usage() {
     cat <<'EOF'

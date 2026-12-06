@@ -42,7 +42,7 @@ struct Fixture {
         QFile::link(QStringLiteral(KENSA_FAKE_HELPER), hostHelperPath());
         QFile info(flatpakInfo());
         info.open(QIODevice::WriteOnly);
-        info.write("[Application]\nname=io.github.the_beper.kensa\n\n[Instance]\napp-path="
+        info.write("[Application]\nname=io.github.the_beper.Kensa\n\n[Instance]\napp-path="
                    + dir.filePath(QStringLiteral("host")).toUtf8() + "\napp-commit=abc123\n");
     }
 

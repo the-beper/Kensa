@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_ID = "io.github.the_beper.kensa"
+APP_ID = "io.github.the_beper.Kensa"
 MANIFEST = f"build/flatpak/{APP_ID}.yml"
 HELPER = "/app/libexec/kensa-helper"
 

@@ -33,7 +33,7 @@ This page covers building, checking and packaging Kensa, and the working rules. 
 | `build/dev-run.sh`, `build/dev.Containerfile` | Runs the development build on the desktop, or renders the window into PNG files |
 | `build/live-check.sh` | The checks a person runs on a desktop session with the installed Flatpak ([Live checks](#live-checks)) |
 | `build/stress.sh` | Repeats tests to find the ones that fail now and then |
-| `build/flatpak/` | The Flatpak image (`Containerfile`), the manifest (`io.github.the_beper.kensa.yml`), the runtime pins (`runtime-pins.conf`), the build, smoke-test, lint and helper-extraction (`extract-helper.sh`) scripts, and the check of the static glibc fallback (`gnu-static-fallback.sh`) |
+| `build/flatpak/` | The Flatpak image (`Containerfile`), the manifest (`io.github.the_beper.Kensa.yml`), the runtime pins (`runtime-pins.conf`), the build, smoke-test, lint and helper-extraction (`extract-helper.sh`) scripts, and the check of the static glibc fallback (`gnu-static-fallback.sh`) |
 | `build/crate_licenses.py`, `build/license-files.txt`, `third_party/` | The generator of the crate notices `third_party/crate-licenses.txt`, and the list of the license files every build installs under `share/licenses/` |
 | `build/ci/`, `build/release/` | The CI path selection and cache pruning, and the portability checks of the shipped helper; pulling a pinned image, the gates of the Flatpak grants, the runtime pins and the action pins, and `bump_rust.py`, which moves the Rust release |
 | `data/` | The desktop file, the AppStream metainfo and the icons (`icons/hicolor`: the scalable SVG, the symbolic icon and the 16, 22, 128 and 256 px PNG renders; `icons/sources`: the 16 and 22 px SVGs drawn on whole pixels, which are not installed) |
@@ -46,9 +46,9 @@ The PNG icons are renders of the SVGs, committed because no build step draws the
 ```sh
 podman run --rm --security-opt label=disable -v "$PWD/data/icons:/icons" registry.fedoraproject.org/fedora:45 sh -c '
     dnf -y -q install librsvg2-tools && cd /icons &&
-    rsvg-convert -w 16 -h 16 -o hicolor/16x16/apps/io.github.the_beper.kensa.png sources/io.github.the_beper.kensa-16.svg &&
-    rsvg-convert -w 22 -h 22 -o hicolor/22x22/apps/io.github.the_beper.kensa.png sources/io.github.the_beper.kensa-22.svg &&
-    for n in 128 256; do rsvg-convert -w $n -h $n -o hicolor/${n}x$n/apps/io.github.the_beper.kensa.png hicolor/scalable/apps/io.github.the_beper.kensa.svg; done'
+    rsvg-convert -w 16 -h 16 -o hicolor/16x16/apps/io.github.the_beper.Kensa.png sources/io.github.the_beper.Kensa-16.svg &&
+    rsvg-convert -w 22 -h 22 -o hicolor/22x22/apps/io.github.the_beper.Kensa.png sources/io.github.the_beper.Kensa-22.svg &&
+    for n in 128 256; do rsvg-convert -w $n -h $n -o hicolor/${n}x$n/apps/io.github.the_beper.Kensa.png hicolor/scalable/apps/io.github.the_beper.Kensa.svg; done'
 ```
 
 ## Building
@@ -182,7 +182,7 @@ build/flatpak/lint-flatpak.sh       # Flathub's linter on the metainfo and dist/
 
 The scripts run flatpak-builder and flatpak in throw-away containers of the Flatpak image (`build/flatpak/Containerfile`) and refuse anything but rootless podman. The runtimes and the builder's state live in podman volumes named after `kensa-flatpak`, so nothing is installed on the host. The build compiles a copy of the files that git tracks or would track (`git ls-files --cached --others --exclude-standard`), so ignored folders and the ones `.git/info/exclude` names are never copied into the build. The build installs `org.kde.Sdk//6.11` and `org.kde.Platform//6.11` at the commits that `build/flatpak/runtime-pins.conf` records for the host's architecture, and generates `build/flatpak/cargo-sources.json` (git-ignored) from `Cargo.lock` with a pinned `flatpak-cargo-generator.py`, so the helper's crates come in as sources and the build stays offline; the generator needs `python3-aiohttp` and the pinned `tomlkit` wheel of the Flatpak image.
 
-The manifest, `build/flatpak/io.github.the_beper.kensa.yml`, has two modules:
+The manifest, `build/flatpak/io.github.the_beper.Kensa.yml`, has two modules:
 
 | Module | Build |
 | --- | --- |
@@ -236,7 +236,7 @@ build/build-env.sh python3 scripts/po.py todo     # pending entries, as JSON
 
 Fill the pending entries of `po/it.po`; `po/en.po` repeats the msgid. `po/kensa.pot` is generated and not tracked: never edit it by hand. The gates fail while a catalog misses a string or has a pending or fuzzy entry (`po/extract.sh --check`, `scripts/po.py status --strict`). CMake compiles the catalogs with `msgfmt -c` and installs them for the translation domain `kensa`. A new language is a `po/<language>.po` file and its code in `po/LINGUAS`. The catalogs name the file of each string but not its line, so moving code does not change them.
 
-The desktop file is translated by hand: its `GenericName`, `Comment` and `Keywords` keys have an `[it]` copy in `data/io.github.the_beper.kensa.desktop`, and a new language adds its own there. The metainfo is in English only.
+The desktop file is translated by hand: its `GenericName`, `Comment` and `Keywords` keys have an `[it]` copy in `data/io.github.the_beper.Kensa.desktop`, and a new language adds its own there. The metainfo is in English only.
 
 Action labels follow the KDE HIG's ellipsis rule ([Text and labels](https://develop.kde.org/hig/text_and_labels/#ellipses)):
 

@@ -6,7 +6,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 # Kensa
 
 <p align="center">
-  <img src="data/icons/hicolor/scalable/apps/io.github.the_beper.kensa.svg" width="112" alt="Kensa icon" />
+  <img src="data/icons/hicolor/scalable/apps/io.github.the_beper.Kensa.svg" width="112" alt="Kensa icon" />
 </p>
 
 <p align="center">
