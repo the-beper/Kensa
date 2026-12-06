@@ -106,8 +106,6 @@ override_dirty=0
 had_override=0
 appendix_done=0
 started=0
-lock_held=0
-lock_dir=
 reinstalled=0
 helper_ppid=
 helper_start=
@@ -141,7 +139,9 @@ names=$tmp/names
     printf 'user:%s\n' "$user_name"
     printf 'host:%s\n' "$(cat /proc/sys/kernel/hostname 2>/dev/null || true)"
     printf 'name:%s\n' "$full_name"
+    set -f
     for word in $full_name; do printf 'name:%s\n' "$word"; done
+    set +f
 } > "$names"
 scrub=$tmp/scrub.sed
 {
@@ -291,6 +291,7 @@ restore_override() {
 # A signal that arrives while this runs must not stop it half way
 cleanup() {
     status=$?
+    set +e
     trap '' INT TERM HUP QUIT
     trap - EXIT
     restore_override
@@ -301,7 +302,6 @@ cleanup() {
         say "stopped before the end: the report is partial"
         appendix
     fi
-    if [ "$lock_held" = 1 ]; then rm -rf "$lock_dir"; fi
     rm -rf "$tmp"
     exit "$status"
 }
@@ -314,19 +314,14 @@ trap 'exit 131' QUIT
 # One run at a time, and never on top of the grant override of an interrupted run, which a later run would save as the original
 runtime_dir=${XDG_RUNTIME_DIR:-}
 [ -d "$runtime_dir" ] || die "no XDG_RUNTIME_DIR: run this inside the desktop session"
-lock_dir=$runtime_dir/kensa-live-check
-if ! mkdir "$lock_dir" 2> /dev/null; then
-    other=$(cat "$lock_dir/pid" 2> /dev/null || true)
-    if [ -z "$other" ] || [ -d "/proc/$other" ]; then
-        die "another run of this script holds $lock_dir (PID ${other:-unknown}): wait for it, or remove the folder when none is running"
-    fi
-    rm -rf "$lock_dir"
-    mkdir "$lock_dir" 2> /dev/null || die "cannot take the lock $lock_dir"
-fi
-lock_held=1
-echo "$$" > "$lock_dir/pid"
+# Another user could pre-create the lock in a shared folder and block every run
+[ "$(stat -c %u:%a "$runtime_dir")" = "$(id -u):700" ] || die "XDG_RUNTIME_DIR ($runtime_dir) must be yours with mode 700: run this inside your desktop session"
+# The kernel releases the lock however the run ends, so it is never stale; the file is kept, because removing it would let a waiting run lock a new file while the old one is still held
+lock_file=$runtime_dir/kensa-live-check.lock
+exec 9>> "$lock_file"
+flock -n 9 || die "another run of this script is going on (it holds $lock_file): wait for it to end"
 if grep -qs 'org\.freedesktop\.Flatpak=none' "$override_file"; then
-    die "$override_file already removes the host grant, probably from an interrupted run: restore it with: flatpak override --user --talk-name=org.freedesktop.Flatpak $app"
+    die "$override_file already removes the host grant, probably from an interrupted run: delete its org.freedesktop.Flatpak=none line, or run: flatpak override --user --talk-name=org.freedesktop.Flatpak $app"
 fi
 { mkdir -p "$(dirname "$report")" && printf '' > "$report"; } 2> /dev/null || die "cannot write the report $report"
 
@@ -387,7 +382,7 @@ start_kensa() {
         return 1
     fi
     logs="$logs $log"
-    flatpak run --env=QT_QPA_PLATFORM=offscreen '--env=QT_LOGGING_RULES=kensa.*=true' "$app" > "$log" 2>&1 < /dev/null &
+    flatpak run --env=QT_QPA_PLATFORM=offscreen '--env=QT_LOGGING_RULES=kensa.*=true' "$app" > "$log" 2>&1 < /dev/null 9>&- &
     kensa_pid=$!
     kensa_started=1
     return 0
@@ -705,7 +700,7 @@ step_grant() {
 
 # A sleep that the pkexec checks signal: its PID and start time
 new_sleep() {
-    sleep 600 &
+    sleep 600 9>&- &
     sleep_pid=$!
     sleep_pids="$sleep_pids $sleep_pid"
     sleep_start=$(stat_field "$sleep_pid" 22)
@@ -872,7 +867,7 @@ step_visual() {
     fi
     note "The Processes page opens (the first run builds it). Keep the pointer over the list for a while: no row may move. Then move it away: the order catches up. Close the window when you are done."
     rc=0
-    "$root/build/dev-run.sh" --prototype processes < /dev/null || rc=$?
+    "$root/build/dev-run.sh" --prototype processes < /dev/null 9>&- || rc=$?
     if [ "$rc" -ne 0 ]; then
         fail "visual processes" "build/dev-run.sh exited with $rc"
         return 0
@@ -907,7 +902,7 @@ step_visual() {
 # One run of the Cores page at a scale, and what the user preferred and read
 cores_run() {
     rc=0
-    QT_SCALE_FACTOR=$1 "$root/build/dev-run.sh" --prototype cores < /dev/null || rc=$?
+    QT_SCALE_FACTOR=$1 "$root/build/dev-run.sh" --prototype cores < /dev/null 9>&- || rc=$?
     if [ "$rc" -ne 0 ]; then
         fail "visual cores" "build/dev-run.sh exited with $rc"
         return 1

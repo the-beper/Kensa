@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 from pathlib import Path
 import pwd
@@ -176,7 +177,7 @@ class Base(unittest.TestCase):
         self.run_dir.chmod(0o700)
         self.report = self.home / "report.txt"
         self.override = self.home / ".local/share/flatpak/overrides" / APP_ID
-        self.lock = self.run_dir / "kensa-live-check"
+        self.lock = self.run_dir / "kensa-live-check.lock"
         sh = shutil.which("sh")
         assert sh is not None
         for name in ("kensa-helper", "flatpak-session-helper"):
@@ -218,13 +219,25 @@ class Base(unittest.TestCase):
         result = self.script("--report", str(self.report), *args, stdin=stdin, **extra)
         self.assertEqual(executables_under(self.fake), [], "a fake helper or session helper was left running")
         self.assertEqual(list(self.scratch.iterdir()), [], "the script left its temporary directory behind")
-        self.assertFalse(self.lock.exists(), "the script left its lock behind")
+        self.assertTrue(self.lock_is_free(), "the script left its lock held")
         calls = (self.fake / "calls.log").read_text(encoding="utf-8").splitlines() if (self.fake / "calls.log").exists() else []
         for call in calls:
             if re.match(r"(install|override|uninstall) ", call):
                 self.assertIn("--user", call)
             self.assertNotIn("remote", call)
         return result
+
+    def lock_is_free(self) -> bool:
+        """The lock file may stay, since the script never removes it; what must not stay is a holder"""
+        if not self.lock.exists():
+            return True
+        with self.lock.open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        return True
 
     def text(self) -> str:
         return self.report.read_text(encoding="utf-8")
@@ -262,7 +275,7 @@ class Contract(Base):
         result = self.script("--report", "/proc/nonexistent/report.txt", "--only", "env")
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("cannot write the report", result.stderr)
-        self.assertFalse(self.lock.exists())
+        self.assertTrue(self.lock_is_free())
 
     def test_the_script_is_executable_with_an_spdx_header(self) -> None:
         self.assertTrue(SCRIPT.stat().st_mode & stat.S_IXUSR)
@@ -373,24 +386,27 @@ class FakeFlatpak(Base):
         self.assertEqual(self.override.read_text(encoding="utf-8"), original)
         self.assertEqual(executables_under(self.fake), [])
         self.assertEqual(list(self.scratch.iterdir()), [])
-        self.assertFalse(self.lock.exists())
+        self.assertTrue(self.lock_is_free())
         self.assertIn("the report is partial", self.text())
 
     def test_a_second_run_is_refused_while_the_first_holds_the_lock(self) -> None:
-        self.lock.mkdir()
-        (self.lock / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
-        result = self.script("--report", str(self.report), "--only", "env")
+        self.lock.touch()
+        with self.lock.open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            result = self.script("--report", str(self.report), "--only", "env")
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("another run", result.stderr)
-        self.assertTrue(self.lock.exists(), "a refused run must leave the other run's lock alone")
 
-    def test_the_lock_of_a_run_that_is_gone_is_taken_over(self) -> None:
-        gone = subprocess.Popen(["true"])
-        gone.wait()
-        self.lock.mkdir()
-        (self.lock / "pid").write_text(f"{gone.pid}\n", encoding="utf-8")
+    def test_a_lock_file_without_a_holder_does_not_block_a_run(self) -> None:
+        self.lock.touch()
         result = self.check("--only", "env")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_runtime_folder_that_others_can_write_is_refused(self) -> None:
+        self.run_dir.chmod(0o777)
+        result = self.script("--report", str(self.report), "--only", "env")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("mode 700", result.stderr)
 
     def test_pkexec_calls_the_installed_helper_from_the_host_and_from_the_sandbox(self) -> None:
         result = self.check("--pkexec", "--only", "pkexec", stdin="y\nthe dialog text\ny\n")
