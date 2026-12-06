@@ -26,7 +26,7 @@ pub fn fnv1a64_extend(hash: u64, bytes: &[u8]) -> u64 {
     })
 }
 
-/// FNV-1a 64, the hash of the text the sample builder has already sent and, in the tests, of the schema file
+/// FNV-1a 64 of a whole slice; only the tests use it, to check the schema id (the sample builder folds its texts with `fnv1a64_extend`)
 pub fn fnv1a64(bytes: &[u8]) -> u64 {
     fnv1a64_extend(FNV_OFFSET, bytes)
 }

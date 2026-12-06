@@ -23,8 +23,7 @@ pub const FRAME_BUDGET: usize = (MAX_FRAME_FROM_HELPER - 64 * 1024) as usize;
 /// The bytes a packed array reserves for its key and its length prefix
 pub const PACKED_PREFIX: usize = 5;
 
-/// The bytes a builder may still add to a frame; every record is counted with prost's exact length before it is added, and one that does not fit waits for the next frame
-// Copy on purpose: a builder tries a record against a copy and keeps the copy only when the record fits
+/// The bytes a builder may still add to a frame; every record is counted with prost's exact length before it is added, and one that does not fit waits for the next frame; `Copy` on purpose, so that a builder tries a record against a copy and keeps the copy only when the record fits
 #[derive(Clone, Copy, Debug)]
 pub struct Budget {
     left: usize,
