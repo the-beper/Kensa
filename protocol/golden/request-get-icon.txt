@@ -1,0 +1,3 @@
+envelope
+  request id=7
+    get_icon app_slot=2

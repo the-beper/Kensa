@@ -165,7 +165,12 @@ if(BUILD_TESTING)
         src/protocol/ProtobufApply.h
     )
     qt_add_protobuf(kensa_protocol PROTO_FILES protocol/kensa.proto)
-    target_include_directories(kensa_protocol PUBLIC src)
+    # The schema id, the FNV-1a 64 of the bytes of the schema file, as a constexpr value in a generated header; an edit of the file reconfigures
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/protocol/kensa.proto)
+    file(READ ${CMAKE_CURRENT_SOURCE_DIR}/protocol/kensa.proto KENSA_PROTO_HEX HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," KENSA_PROTO_BYTES "${KENSA_PROTO_HEX}")
+    configure_file(src/protocol/SchemaId.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/protocol/SchemaId.h @ONLY)
+    target_include_directories(kensa_protocol PUBLIC src ${CMAKE_CURRENT_BINARY_DIR}/generated)
     target_link_libraries(kensa_protocol PUBLIC Qt6::Core Qt6::Protobuf)
 
     # The protocol: golden frames from protocol/golden, and the decode-plus-diff benchmark

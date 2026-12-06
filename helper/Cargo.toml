@@ -27,6 +27,8 @@ required-features = ["spikes"]
 
 # The service half of zbus serves the fake systemd of the tests
 [dev-dependencies]
+# prost-types reads the descriptor set that the renderer of the golden frames walks; it is already in the tree through prost-build
+prost-types = "0.14"
 zbus = { version = "6.6", default-features = false, features = ["proxy", "service", "default-rt"] }
 
 [build-dependencies]

@@ -1,0 +1,3 @@
+envelope
+  reply id=5
+    user uid=1001 json="{\x22userName\x22:\x22guest\x22,\x22uid\x22:1001}"

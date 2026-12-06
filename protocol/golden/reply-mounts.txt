@@ -1,0 +1,5 @@
+envelope
+  reply id=4
+    mounts truncated=true
+      mounts disk_id=1 mount_point="/" source="/dev/nvme0n1p2" fs_type="btrfs" size_bytes=999000000000 free_bytes=400000000000 available_bytes=390000000000
+      mounts mount_point="/mnt/share" source="server:/share" fs_type="nfs4" network=true stat_skipped=true

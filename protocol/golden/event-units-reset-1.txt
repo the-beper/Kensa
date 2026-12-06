@@ -1,0 +1,5 @@
+envelope
+  event
+    units bus=BUS_USER reset=true
+      units name="a.service" description="First" load_state="loaded" active_state="active" sub_state="running" main_pid=700
+      units name="b.service" description="Second" load_state="loaded" active_state="inactive" sub_state="dead"

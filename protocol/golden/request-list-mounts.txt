@@ -1,0 +1,3 @@
+envelope
+  request id=4
+    list_mounts

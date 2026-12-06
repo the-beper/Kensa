@@ -1,0 +1,2 @@
+envelope
+  configure interval_ms=1000 process_columns=[COLUMN_CPU,COLUMN_MEMORY,COLUMN_IO,COLUMN_STATE] locale="it_IT" paused=true

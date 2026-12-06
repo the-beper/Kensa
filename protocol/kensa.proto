@@ -9,130 +9,118 @@ package kensa.v1;
 
 message Envelope {
   oneof body {
-    // helper to app
-    Hello hello = 1;
-    Sample sample = 3;
-    // app to helper
-    Configure configure = 2;
-    Ack ack = 4;
+    Hello hello = 1;             // helper, first frame only
+    Configure configure = 2;     // app
+    Sample sample = 3;           // helper
+    Ack ack = 4;                 // app
+    Request request = 5;         // app
+    Reply reply = 6;             // helper, exactly one per request
+    Event event = 7;             // helper
   }
 }
 
-// The first frame, sent by the helper; the frame caps it announces are the only copy of those values, and Capabilities.sandboxed tells host from sandbox
 message Hello {
   uint32 version_major = 1;
   uint32 version_minor = 2;
-  // the commit the app passed in argv
-  string build = 3;
-  uint32 max_frame_to_helper = 4;
-  uint32 max_frame_from_helper = 5;
+  string helper_version = 3;     // CARGO_PKG_VERSION, at most 32 bytes
+  fixed64 schema_id = 4;         // FNV-1a 64 of protocol/kensa.proto, compiled in: the schema, not the build
+  Limits limits = 5;
   Capabilities capabilities = 6;
   uint32 pid = 7;
-  // the process name the helper set for itself
-  bytes process_name = 8;
-  // whether the helper closed fd 4, its own file
-  bool fd4_closed = 9;
-  // the inode check of --host-path against /proc/self/exe
+  bytes process_name = 8;        // read back from /proc/self/comm, at most 16 bytes
+  OwnFile own_file = 9;
   HostPathCheck host_path_check = 10;
-  // the helper's version string, such as 0.0.1
-  string version = 11;
 }
 
-enum HostPathCheck {
-  HOST_PATH_CHECK_UNCHECKED = 0;
-  HOST_PATH_CHECK_SAME = 1;
-  HOST_PATH_CHECK_DIFFERENT = 2;
-  HOST_PATH_CHECK_MISSING = 3;
+// Values both sides need; the app applies the stricter of each and its own bound
+message Limits {
+  uint32 max_frame_to_helper = 1;      // 65536
+  uint32 max_frame_from_helper = 2;    // 16777216
+  uint32 min_interval_ms = 3;          // 100
+  uint32 max_interval_ms = 4;          // 10000
+  uint32 max_processes = 5;            // live slots, 65536
+  uint32 max_users = 6;                // 4096
+  uint32 max_apps = 7;                 // 4096
+  uint32 max_actions_in_flight = 8;    // 4: SignalProcesses and UnitAction, at most one of them a system-bus UnitAction
+  uint32 max_signal_targets = 9;       // 1024
+  uint32 max_reads_in_flight = 10;     // 8: ListMounts, LookupUser, GetIcon
+  uint32 max_units = 11;               // per bus, 16384
 }
 
-// What the helper probed at start; the app maps it to features
 message Capabilities {
   bool sandboxed = 1;
   uint32 euid = 2;
-  bool cgroup_v2 = 3;
-  // the delegated subtree of the user, as a path under /sys/fs/cgroup
-  bytes cgroup_user_subtree = 4;
-  repeated bytes cgroup_controllers = 5;
-  bool hidepid = 6;
-  bool pidfd = 7;
-  bool userdb = 8;
-  bool system_bus = 9;
-  bool user_bus = 10;
-  bool journalctl = 11;
-  bool udevadm = 12;
-  bool pkexec = 13;
-  uint32 page_size = 14;
-  uint32 user_hz = 15;
-  uint32 cpus_possible = 16;
-  uint32 cpus_online = 17;
-  // seconds since the epoch
-  uint64 boot_time = 18;
-  bytes kernel_release = 19;
+  CgroupMode cgroup = 3;
+  bool hidepid = 4;              // /proc mounted with hidepid other than 0
+  bool pidfd = 5;                // pidfd_open and pidfd_send_signal work
+  bool systemd = 6;              // /run/systemd/system exists
+  bool system_bus = 7;           // the system bus socket exists
+  bool user_bus = 8;             // the user bus socket exists
+  bool userdb = 9;               // the userdb multiplexer socket exists
+  uint32 user_hz = 10;           // the unit of start_time
+  uint64 boot_time = 11;         // seconds since the epoch, btime of /proc/stat
+  bytes kernel_release = 12;     // at most 256 bytes
+  bool own_scope_known = 13;     // the app's Flatpak scope was found through SO_PEERCRED and is protected
 }
 
-enum Profile {
-  // zero is the default of an unset field, so a Configure that leaves the profile out asks for foreground
-  PROFILE_FOREGROUND = 0;
-  PROFILE_HIDDEN = 1;
-  PROFILE_BACKGROUND = 2;
-}
+enum CgroupMode { CGROUP_MODE_UNKNOWN = 0; CGROUP_MODE_UNIFIED = 1; CGROUP_MODE_HYBRID = 2; CGROUP_MODE_LEGACY = 3; }
+enum OwnFile { OWN_FILE_UNKNOWN = 0; OWN_FILE_CLOSED = 1; OWN_FILE_ABSENT = 2; OWN_FILE_FAILED = 3; }
+enum HostPathCheck { HOST_PATH_CHECK_UNCHECKED = 0; HOST_PATH_CHECK_SAME = 1; HOST_PATH_CHECK_DIFFERENT = 2; HOST_PATH_CHECK_MISSING = 3; }
 
-enum Column {
-  COLUMN_UNSPECIFIED = 0;
-  COLUMN_CPU = 1;
-  COLUMN_MEMORY = 2;
-  COLUMN_SWAP = 3;
-  COLUMN_IO = 4;
-  COLUMN_THREADS = 5;
-  COLUMN_STATE = 6;
-  COLUMN_NICE = 7;
-  COLUMN_GPU = 8;
-}
+// Zero is the default of an unset field, so a Configure that leaves the profile out asks for foreground
+enum Profile { PROFILE_FOREGROUND = 0; PROFILE_HIDDEN = 1; }
+enum Column { COLUMN_UNSPECIFIED = 0; COLUMN_CPU = 1; COLUMN_MEMORY = 2; COLUMN_SWAP = 3; COLUMN_IO = 4; COLUMN_THREADS = 5; COLUMN_STATE = 6; COLUMN_NICE = 7; COLUMN_GPU = 8; }
 
-// The app's answer to Hello; it may be sent again at any time, and a zero interval is Paused
+// The whole configuration, sent after Hello and again at any time
 message Configure {
-  uint32 interval_ms = 1;
+  uint32 interval_ms = 1;              // within the limits, else a violation
   Profile profile = 2;
-  // the process columns the views show; a column that is not listed is not read
-  repeated Column process_columns = 3;
-  // locale for the names taken from desktop files
-  string locale = 4;
+  repeated Column process_columns = 3; // at most 32 entries; unknown values and repeats are ignored
+  string locale = 4;                   // POSIX form such as it_IT, at most 64 bytes of [A-Za-z0-9_.@-]
+  bool paused = 5;
 }
 
 // The app has applied the sample with this seq
-message Ack {
-  uint64 seq = 1;
-}
+message Ack { uint64 seq = 1; }
 
-// One tick; the process part is columnar: strings travel once in new_processes and a steady sample carries numbers only, and the app applies gone before new_processes
 message Sample {
-  uint64 seq = 1;
-  uint64 monotonic_ns = 2;
-  // ticks the helper skipped because the previous sample was not acknowledged
-  uint32 skipped = 3;
-  System system = 4;
-  repeated User users = 5;
-  repeated App apps = 6;
-  repeated NewProcess new_processes = 7;
+  uint64 seq = 1;                      // 1, 2, 3 per connection
+  uint64 monotonic_ns = 2;             // the helper's CLOCK_MONOTONIC at the start of the scan
+  uint32 skipped = 3;                  // ticks skipped since the previous sample
+  System system = 4;                   // absent while paused
+  repeated User users = 5;             // new or renamed
+  repeated App apps = 6;               // new or changed
+  repeated ProcessInfo added = 7;
   repeated uint32 gone = 8;
   Columns columns = 9;
+  repeated ProcessInfo changed = 10;   // the same slot, pid and start time with new static fields
+  repeated uint32 apps_gone = 11;
+  IoColumns io = 12;
+  GpuColumns gpu = 13;
+  Devices devices = 14;                // device info that is new or changed
 }
 
 message System {
-  uint32 cpu_total_permille = 1;
-  uint32 cpu_kernel_permille = 2;
-  repeated uint32 cpu_core_permille = 3;
+  uint32 cpu_total_permille = 1;       // of the whole machine
+  uint32 cpu_kernel_permille = 2;      // system, irq and softirq, of the whole machine
+  repeated uint32 cpu_core_permille = 3;        // of one CPU, in the order of CpuInfo.online
   repeated uint32 cpu_core_kernel_permille = 4;
   Memory memory = 5;
-  // load averages times 100
-  uint32 load1_centi = 6;
+  uint32 load1_centi = 6;              // load average times 100
   uint32 load5_centi = 7;
   uint32 load15_centi = 8;
-  uint32 tasks_running = 9;
-  uint32 tasks_total = 10;
+  uint32 threads_running = 9;          // /proc/loadavg field 4, before the slash
+  uint32 threads_total = 10;           // after the slash
+  repeated uint32 cpu_core_khz = 11;   // scaling_cur_freq in the order of CpuInfo.online, 0 unknown
+  uint32 processes = 12;               // PIDs in /proc, listed as rows or not
+  uint64 file_handles = 13;            // first field of /proc/sys/fs/file-nr
+  uint64 uptime_ms = 14;
+  repeated DiskValues disks = 15;
+  repeated NetValues nets = 16;
+  repeated GpuValues gpus = 17;
 }
 
-message Memory {
+message Memory {                       // KiB, as /proc/meminfo
   uint64 total_kib = 1;
   uint64 free_kib = 2;
   uint64 available_kib = 3;
@@ -141,52 +129,312 @@ message Memory {
   uint64 shmem_kib = 6;
   uint64 swap_total_kib = 7;
   uint64 swap_free_kib = 8;
+  uint64 dirty_kib = 9;
+  uint64 writeback_kib = 10;
+  uint64 committed_kib = 11;           // Committed_AS
+  uint64 commit_limit_kib = 12;
+  uint64 zswap_kib = 13;               // compressed size
+  uint64 zswapped_kib = 14;            // original size
+  uint64 zram_original_kib = 15;       // sums of mm_stat over the zram devices
+  uint64 zram_used_kib = 16;
+}
+
+// How a ProcessInfo carries cmdline, exe and cgroup
+enum TextState {
+  TEXT_STATE_PRESENT = 0;              // the three fields are the text; an empty field is empty
+  TEXT_STATE_PENDING = 1;              // not read yet; a later changed record brings it; on a changed record the stored text is stale and the app clears it
+  TEXT_STATE_UNCHANGED = 2;            // changed records only: the app keeps its stored text
+  TEXT_STATE_UNAVAILABLE = 3;          // unreadable, or skipped for good after a read missed its deadline
+}
+
+message ProcessInfo {
+  uint32 slot = 1;
+  uint32 pid = 2;
+  uint64 start_time = 3;               // clock ticks since boot, stat field 22
+  uint32 ppid = 4;
+  uint32 uid = 5;                      // real UID, first value of Uid in status
+  bool kernel_thread = 6;
+  bytes comm = 7;                      // at most 64 bytes, always sent
+  bytes cmdline = 8;                   // at most 32 KiB, arguments separated by NUL, the last NUL dropped
+  bytes exe = 9;                       // at most 4096 bytes
+  bytes cgroup = 10;                   // the 0:: path, at most 4096 bytes, empty on legacy hosts
+  uint32 app_slot = 11;                // 0 for none
+  TextState text = 12;
+}
+
+// Packed arrays indexed by position: slot is always there and every other array is empty or as long as slot
+message Columns {
+  repeated uint32 slot = 1;
+  repeated uint32 cpu_permille = 2;    // of one logical CPU, since this process's previous scan
+  repeated uint64 private_kib = 3;     // RssAnon
+  repeated uint64 swap_kib = 4;        // VmSwap
+  repeated uint32 threads = 5;         // stat field 20
+  bytes state = 6;                     // stat field 3, one ASCII byte per row
+  repeated sint32 nice = 7;            // stat field 19
+}
+
+// Only the rows whose /proc/<pid>/io the helper could read
+message IoColumns {
+  repeated uint32 slot = 1;
+  repeated uint64 read_bps = 2;        // read_bytes per second
+  repeated uint64 write_bps = 3;       // write_bytes per second
+}
+
+// Only the rows with a DRM client
+message GpuColumns {
+  repeated uint32 slot = 1;
+  repeated uint32 busy_permille = 2;   // the busiest engine of any GPU, of that engine's time
 }
 
 message User {
   uint32 uid = 1;
-  bytes name = 2;
+  bytes name = 2;                      // at most 256 bytes
 }
 
-// An application of the user's own units; slots start at 1
 message App {
-  uint32 slot = 1;
-  bytes app_id = 2;
+  uint32 slot = 1;                     // 1 to max_apps - 1
+  bytes app_id = 2;                    // each text at most 1024 bytes
   bytes desktop_id = 3;
-  bytes name = 4;
-  bytes icon_name = 5;
+  bytes name = 4;                      // Name of the desktop file in Configure.locale
+  bytes icon_name = 5;                 // a themed icon name, empty when none
+  bool icon_file = 6;                  // the icon is a file the sandbox cannot see: GetIcon fetches it
 }
 
-// The static part of a process, sent when the helper first sees a (pid, start time); slots are dense integers
-message NewProcess {
-  // the lowest free slot, so the slots in use never pass the rows the app holds plus the new ones of this sample
-  uint32 slot = 1;
-  uint32 pid = 2;
-  // clock ticks since boot
-  uint64 start_time = 3;
-  uint32 ppid = 4;
-  uint32 uid = 5;
-  bool kernel_thread = 6;
-  bytes comm = 7;
-  // arguments separated by NUL
-  bytes cmdline = 8;
-  bytes exe = 9;
-  bytes cgroup = 10;
-  // zero for none
-  uint32 app_slot = 11;
+// Ids count from 1 per family and are not reused within a connection
+message Devices {
+  CpuInfo cpu = 1;
+  repeated DiskInfo disks = 2;
+  repeated uint32 disks_gone = 3;
+  repeated NetInfo nets = 4;
+  repeated uint32 nets_gone = 5;
+  repeated GpuInfo gpus = 6;
+  repeated uint32 gpus_gone = 7;
 }
 
-// Packed arrays indexed by position: slot is always there and every other column is empty or has as many entries as slot
-message Columns {
-  repeated uint32 slot = 1;
-  repeated uint32 cpu_permille = 2;
-  repeated uint64 rss_kib = 3;
-  repeated uint64 swap_kib = 4;
-  repeated uint64 io_read_bps = 5;
-  repeated uint64 io_write_bps = 6;
-  repeated uint32 threads = 7;
-  // one ASCII character per entry
-  bytes state = 8;
-  repeated sint32 nice = 9;
-  repeated uint64 gpu_engine_ns = 10;
+message CpuInfo {
+  bytes model_name = 1;                // at most 256 bytes; the device-tree compatible on boards without one
+  repeated uint32 online = 2;          // the online logical CPUs, the order of every per-core array
+  uint32 sockets = 3;
+  uint32 cores = 4;                    // physical cores
+  uint32 base_khz = 5;                 // 0 unknown
+  repeated Cache caches = 6;           // at most 16
+  bool virtualization = 7;             // vmx or svm in cpuinfo
+  bool kvm = 8;                        // /dev/kvm exists on the host
 }
+
+message Cache {
+  uint32 level = 1;
+  CacheType type = 2;
+  uint64 size_kib = 3;                 // all instances together
+}
+
+message DiskInfo {
+  uint32 id = 1;
+  bytes name = 2;                      // kernel name such as nvme0n1, at most 32 bytes
+  bytes model = 3;                     // at most 128 bytes
+  uint64 capacity_bytes = 4;
+  bool rotational = 5;
+  DiskBus bus = 6;
+  bool removable = 7;
+  bool has_swap = 8;                   // a swap partition or file of /proc/swaps lives on it
+}
+
+message DiskValues {
+  uint32 id = 1;
+  uint64 read_bps = 2;
+  uint64 write_bps = 3;
+  uint32 active_permille = 4;          // io_ticks over the elapsed time
+  uint32 response_us = 5;              // weighted time over completed I/Os
+}
+
+message NetInfo {
+  uint32 id = 1;                       // one per ifindex
+  bytes name = 2;                      // at most 16 bytes
+  NetKind kind = 3;
+  bool up = 4;                         // operstate up
+  bool carrier = 5;
+  uint32 speed_mbps = 6;               // 0 unknown
+  repeated Address addresses = 7;      // at most 16
+  HardwareBus bus = 8;
+  uint32 vendor_id = 9;                // PCI or USB ids the app turns into a name, 0 none
+  uint32 product_id = 10;
+}
+
+message Address {
+  bytes address = 1;                   // 4 or 16 bytes
+  uint32 prefix = 2;
+}
+
+message NetValues {
+  uint32 id = 1;
+  uint64 rx_bps = 2;
+  uint64 tx_bps = 3;
+}
+
+message GpuInfo {
+  uint32 id = 1;
+  bytes pci_address = 2;               // such as 0000:03:00.0, empty for a platform GPU, at most 32 bytes
+  bytes card = 3;                      // such as card1, at most 32 bytes
+  bytes driver = 4;                    // at most 32 bytes
+  HardwareBus bus = 5;
+  uint32 vendor_id = 6;
+  uint32 product_id = 7;
+  uint64 vram_total_bytes = 8;
+  uint64 gtt_total_bytes = 9;
+}
+
+message GpuValues {
+  uint32 id = 1;
+  bool suspended = 2;                  // runtime-suspended: nothing else was read
+  uint32 busy_permille = 3;
+  uint64 vram_used_bytes = 4;
+  uint64 gtt_used_bytes = 5;
+  bool temperature_known = 6;
+  sint32 temperature_mc = 7;           // milli-degrees Celsius
+}
+
+message Request {
+  uint32 id = 1;                       // 1, 2, 3 per connection, strictly increasing
+  oneof body {
+    SignalProcesses signal_processes = 2;
+    WatchUnits watch_units = 3;
+    UnitAction unit_action = 4;
+    ListMounts list_mounts = 5;
+    LookupUser lookup_user = 6;
+    Capture capture = 7;
+    GetIcon get_icon = 8;
+  }
+}
+
+message ProcessKey {
+  uint32 pid = 1;
+  uint64 start_time = 2;
+}
+
+message SignalProcesses {
+  repeated ProcessKey targets = 1;     // 1 to max_signal_targets, no PID twice
+  Signal signal = 2;
+}
+
+message WatchUnits {
+  Bus bus = 1;
+  bool watch = 2;
+}
+
+// Only a loaded .service in the helper's current watch list of that bus
+message UnitAction {
+  Bus bus = 1;
+  bytes unit = 2;                      // at most 256 bytes
+  UnitVerb verb = 3;
+}
+
+message ListMounts {
+  bool include_network = 1;            // statvfs of network file systems too
+}
+
+message LookupUser { uint32 uid = 1; }
+
+message Capture {}
+
+message GetIcon { uint32 app_slot = 1; }
+
+message Reply {
+  uint32 id = 1;
+  Error error = 2;
+  oneof body {
+    SignalResult signal_processes = 3;
+    MountList mounts = 4;
+    UserRecord user = 5;
+    CaptureDone capture = 6;
+    IconData icon = 7;
+  }
+}
+
+message SignalResult {
+  repeated Error results = 1;          // one per target, in order; ERROR_TIMEOUT for a target the deadline left unreached
+}
+
+message MountList {
+  repeated Mount mounts = 1;           // at most 4096, those backed by a block device first
+  bool truncated = 2;                  // more mounts exist than fit the frame
+}
+
+message Mount {
+  uint32 disk_id = 1;                  // the DiskInfo under it, 0 none
+  bytes mount_point = 2;               // at most 4096 bytes
+  bytes source = 3;                    // at most 4096 bytes
+  bytes fs_type = 4;                   // at most 32 bytes
+  bool network = 5;
+  bool read_only = 6;
+  bool stat_skipped = 7;               // a network file system not asked for, or statvfs missed its deadline
+  uint64 size_bytes = 8;
+  uint64 free_bytes = 9;
+  uint64 available_bytes = 10;
+}
+
+message UserRecord {
+  uint32 uid = 1;
+  bytes json = 2;                      // the userdb reply as received, at most 64 KiB
+}
+
+message CaptureDone { uint64 total_bytes = 1; }
+
+message IconData {
+  bytes app_id = 1;                    // the app the icon belongs to, from the helper's table
+  IconFormat format = 2;
+  bytes data = 3;                      // at most 128 KiB
+}
+
+message Event {
+  oneof body {
+    UnitsDelta units = 1;
+    CaptureChunk capture_chunk = 2;
+  }
+}
+
+message UnitsDelta {
+  Bus bus = 1;
+  bool reset = 2;                      // the first delta of a full list
+  repeated Unit units = 3;             // new or changed
+  repeated bytes removed = 4;          // unit names
+  bool complete = 5;                   // the last delta of a full list; the app replaces its list only then
+}
+
+message Unit {
+  bytes name = 1;                      // at most 256 bytes
+  bytes description = 2;               // at most 1024 bytes
+  bytes load_state = 3;                // each state at most 32 bytes
+  bytes active_state = 4;
+  bytes sub_state = 5;
+  uint32 main_pid = 6;                 // 0 none
+}
+
+message CaptureChunk {
+  uint32 request_id = 1;
+  bytes data = 2;                      // at most 1 MiB of an uncompressed ustar archive
+}
+
+enum Error {
+  ERROR_NONE = 0;
+  ERROR_NO_SUCH_PROCESS = 1;
+  ERROR_IDENTITY_CHANGED = 2;
+  ERROR_PROTECTED = 3;
+  ERROR_PERMISSION_DENIED = 4;
+  ERROR_NOT_ALLOWED = 5;
+  ERROR_TIMEOUT = 6;
+  ERROR_CANCELLED = 7;
+  ERROR_UNSUPPORTED = 8;
+  ERROR_NO_SUCH_UNIT = 9;
+  ERROR_FAILED = 10;
+  ERROR_BUSY = 11;
+  ERROR_TOO_LARGE = 12;
+}
+
+enum Signal { SIGNAL_UNSPECIFIED = 0; SIGNAL_TERM = 1; SIGNAL_KILL = 2; }
+enum Bus { BUS_UNSPECIFIED = 0; BUS_SYSTEM = 1; BUS_USER = 2; }
+enum UnitVerb { UNIT_VERB_UNSPECIFIED = 0; UNIT_VERB_START = 1; UNIT_VERB_STOP = 2; UNIT_VERB_RESTART = 3; }
+enum IconFormat { ICON_FORMAT_UNSPECIFIED = 0; ICON_FORMAT_PNG = 1; ICON_FORMAT_SVG = 2; }
+enum CacheType { CACHE_TYPE_UNSPECIFIED = 0; CACHE_TYPE_DATA = 1; CACHE_TYPE_INSTRUCTION = 2; CACHE_TYPE_UNIFIED = 3; }
+enum DiskBus { DISK_BUS_OTHER = 0; DISK_BUS_NVME = 1; DISK_BUS_ATA = 2; DISK_BUS_SCSI = 3; DISK_BUS_USB = 4; DISK_BUS_MMC = 5; DISK_BUS_VIRTIO = 6; }
+enum NetKind { NET_KIND_OTHER = 0; NET_KIND_ETHERNET = 1; NET_KIND_WIFI = 2; NET_KIND_LOOPBACK = 3; NET_KIND_BRIDGE = 4; NET_KIND_VIRTUAL = 5; NET_KIND_TUNNEL = 6; }
+enum HardwareBus { HARDWARE_BUS_NONE = 0; HARDWARE_BUS_PCI = 1; HARDWARE_BUS_USB = 2; HARDWARE_BUS_PLATFORM = 3; }

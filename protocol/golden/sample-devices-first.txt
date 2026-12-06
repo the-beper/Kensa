@@ -1,0 +1,21 @@
+envelope
+  sample seq=1 monotonic_ns=1000000000
+    system cpu_total_permille=120 cpu_kernel_permille=40 cpu_core_permille=[100,250,400,550] cpu_core_kernel_permille=[10,15,20,25] load1_centi=150 load5_centi=120 load15_centi=90 threads_running=2 threads_total=410 cpu_core_khz=[800000,1200000,1600000,2000000] processes=190 file_handles=5120 uptime_ms=3600000
+      memory total_kib=16000000 free_kib=4000000 available_kib=9000000 buffers_kib=1000 cached_kib=5000000 shmem_kib=60000 swap_total_kib=8000000 swap_free_kib=7900000
+      disks id=1 read_bps=1000000 write_bps=250000 active_permille=40 response_us=300
+      disks id=2 read_bps=2000000 write_bps=250000 active_permille=80 response_us=300
+      nets id=1 rx_bps=5000 tx_bps=900
+      nets id=3 rx_bps=15000 tx_bps=900
+      gpus id=1 busy_permille=130 vram_used_bytes=2147483648 gtt_used_bytes=268435456 temperature_known=true temperature_mc=52500
+    devices
+      cpu model_name="Example CPU 9000" online=[0,1,2,3] sockets=1 cores=4 base_khz=2400000 virtualization=true kvm=true
+        caches level=1 type=CACHE_TYPE_DATA size_kib=128
+        caches level=3 type=CACHE_TYPE_UNIFIED size_kib=16384
+      disks id=1 name="nvme0n1" model="Example NVMe 1TB" capacity_bytes=1000204886016 bus=DISK_BUS_NVME has_swap=true
+      disks id=2 name="sda" model="Example Stick" capacity_bytes=31914983424 bus=DISK_BUS_USB removable=true
+      nets id=1 name="lo" kind=NET_KIND_LOOPBACK up=true carrier=true
+        addresses address="\x7f\x00\x00\x01" prefix=8
+      nets id=3 name="wlan0" kind=NET_KIND_WIFI up=true carrier=true speed_mbps=866 bus=HARDWARE_BUS_PCI vendor_id=32902 product_id=10021
+        addresses address="\xc0\x00\x02\x07" prefix=24
+        addresses address=" \x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x07" prefix=64
+      gpus id=1 pci_address="0000:03:00.0" card="card1" driver="amdgpu" bus=HARDWARE_BUS_PCI vendor_id=4098 product_id=29631 vram_total_bytes=17163091968 gtt_total_bytes=33554432000

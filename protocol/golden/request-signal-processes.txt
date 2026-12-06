@@ -1,0 +1,5 @@
+envelope
+  request id=1
+    signal_processes signal=SIGNAL_TERM
+      targets pid=300 start_time=5300
+      targets pid=301 start_time=5301

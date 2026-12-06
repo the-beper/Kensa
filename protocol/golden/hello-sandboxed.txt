@@ -1,0 +1,4 @@
+envelope
+  hello version_major=1 helper_version="0.0.1" schema_id=81985529216486895 pid=4242 process_name="kensa-helper" own_file=OWN_FILE_CLOSED
+    limits max_frame_to_helper=65536 max_frame_from_helper=16777216 min_interval_ms=100 max_interval_ms=10000 max_processes=65536 max_users=4096 max_apps=4096 max_actions_in_flight=4 max_signal_targets=1024 max_reads_in_flight=8 max_units=16384
+    capabilities sandboxed=true euid=1000 cgroup=CGROUP_MODE_UNIFIED pidfd=true user_hz=100 boot_time=1700000000 kernel_release="6.12.0-example"

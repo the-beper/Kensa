@@ -30,7 +30,6 @@ struct Values {
     quint32 threads = 1;
     char state = 'S';
     qint32 nice = 0;
-    uint64_t gpu = 0;
 };
 
 struct Series {
@@ -51,7 +50,7 @@ kensa::v1::Columns columnsOf(const std::vector<Values> &values)
 {
     kensa::v1::Columns c;
     QtProtobuf::uint32List slot, cpu, threads;
-    QtProtobuf::uint64List rss, swap, ioRead, ioWrite, gpu;
+    QtProtobuf::uint64List rss, swap;
     QtProtobuf::sint32List nice;
     QByteArray state;
     for (size_t i = 0; i < values.size(); ++i) {
@@ -60,34 +59,45 @@ kensa::v1::Columns columnsOf(const std::vector<Values> &values)
         cpu.append(v.cpu);
         rss.append(v.rss);
         swap.append(v.swap);
-        ioRead.append(v.ioRead);
-        ioWrite.append(v.ioWrite);
         threads.append(v.threads);
         state.append(v.state);
         nice.append(v.nice);
-        gpu.append(v.gpu);
     }
     c.setSlot(slot);
     c.setCpuPermille(cpu);
-    c.setRssKib(rss);
+    c.setPrivateKib(rss);
     c.setSwapKib(swap);
-    c.setIoReadBps(ioRead);
-    c.setIoWriteBps(ioWrite);
     c.setThreads(threads);
     c.setState(state);
     c.setNice(nice);
-    c.setGpuEngineNs(gpu);
     return c;
 }
 
-QByteArray envelopeOf(const QList<kensa::v1::NewProcess> &processes,
+kensa::v1::IoColumns ioOf(const std::vector<Values> &values)
+{
+    kensa::v1::IoColumns io;
+    QtProtobuf::uint32List slot;
+    QtProtobuf::uint64List read, write;
+    for (size_t i = 0; i < values.size(); ++i) {
+        slot.append(quint32(i));
+        read.append(values[i].ioRead);
+        write.append(values[i].ioWrite);
+    }
+    io.setSlot(slot);
+    io.setReadBps(read);
+    io.setWriteBps(write);
+    return io;
+}
+
+QByteArray envelopeOf(const QList<kensa::v1::ProcessInfo> &processes,
                       const std::vector<Values> &values, uint64_t seq)
 {
     kensa::v1::Sample sample;
     sample.setSeq(seq);
     sample.setMonotonicNs(seq * 1000000000ULL);
-    sample.setNewProcesses(processes);
+    sample.setAdded(processes);
     sample.setColumns(columnsOf(values));
+    sample.setIo(ioOf(values));
     kensa::v1::Envelope envelope;
     envelope.setSample(sample);
     QProtobufSerializer serializer;
@@ -97,9 +107,9 @@ QByteArray envelopeOf(const QList<kensa::v1::NewProcess> &processes,
 // The shape of a desktop: the static fields never change; about a third of the CPU values and a fifth of the memory values change from one tick to the next
 Series syntheticSeries(int rows)
 {
-    QList<kensa::v1::NewProcess> processes;
+    QList<kensa::v1::ProcessInfo> processes;
     for (int i = 0; i < rows; ++i) {
-        kensa::v1::NewProcess p;
+        kensa::v1::ProcessInfo p;
         p.setSlot(quint32(i));
         p.setPid(1000 + i);
         p.setStartTime(100 + i);
@@ -150,18 +160,21 @@ kensa::v1::Sample sampleOf(const QByteArray &envelope)
     return decoded.deserialize(&serializer, envelope) ? decoded.sample() : kensa::v1::Sample();
 }
 
-Values valuesOf(const kensa::v1::Columns &c, qsizetype i)
+Values valuesOf(const kensa::v1::Columns &c, const kensa::v1::IoColumns &io, qsizetype i)
 {
     Values v;
+    for (qsizetype j = 0; j < io.slot().size(); ++j) {
+        if (io.slot().at(j) == c.slot().at(i)) {
+            v.ioRead = io.readBps().at(j);
+            v.ioWrite = io.writeBps().at(j);
+        }
+    }
     v.cpu = c.cpuPermille().at(i);
-    v.rss = c.rssKib().at(i);
+    v.rss = c.privateKib().at(i);
     v.swap = c.swapKib().at(i);
-    v.ioRead = c.ioReadBps().at(i);
-    v.ioWrite = c.ioWriteBps().at(i);
     v.threads = c.threads().at(i);
     v.state = c.state().at(i);
     v.nice = c.nice().at(i);
-    v.gpu = c.gpuEngineNs().at(i);
     return v;
 }
 
@@ -170,7 +183,7 @@ Series recordedSeries(int rows)
 {
     const kensa::v1::Sample first = sampleOf(goldenBody(QStringLiteral("sample-host-first")));
     const kensa::v1::Sample steady = sampleOf(goldenBody(QStringLiteral("sample-host-steady")));
-    const qsizetype base = first.newProcesses().size();
+    const qsizetype base = first.added().size();
     if (base == 0 || first.columns().slot().size() != base) {
         return {};
     }
@@ -180,14 +193,15 @@ Series recordedSeries(int rows)
     }
     std::vector<Values> before(base), after(base);
     for (qsizetype i = 0; i < base; ++i) {
-        before[i] = valuesOf(first.columns(), i);
+        before[i] = valuesOf(first.columns(), first.io(), i);
         const auto at = steadyIndex.constFind(first.columns().slot().at(i));
-        after[i] = at == steadyIndex.cend() ? before[i] : valuesOf(steady.columns(), *at);
+        after[i] =
+            at == steadyIndex.cend() ? before[i] : valuesOf(steady.columns(), steady.io(), *at);
     }
-    QList<kensa::v1::NewProcess> processes;
+    QList<kensa::v1::ProcessInfo> processes;
     std::vector<Values> a(rows), b(rows);
     for (int r = 0; r < rows; ++r) {
-        kensa::v1::NewProcess p = first.newProcesses().at(r % base);
+        kensa::v1::ProcessInfo p = first.added().at(r % base);
         p.setSlot(quint32(r));
         p.setPid(p.pid() + quint32(r / base) * 4000000);
         processes.append(p);
