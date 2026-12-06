@@ -1,0 +1,3 @@
+envelope
+  reply id=8
+    signal_processes results=[ERROR_NONE,ERROR_NONE,ERROR_TIMEOUT,ERROR_TIMEOUT]

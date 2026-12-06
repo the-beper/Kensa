@@ -17,6 +17,65 @@ pub const MAX_FRAME_FROM_HELPER: u32 = 16 * 1024 * 1024;
 
 const PREFIX_LEN: usize = 4;
 
+/// What a builder may put in one frame: the cap minus 64 KiB for the envelope, the header and the arithmetic of the budget
+pub const FRAME_BUDGET: usize = (MAX_FRAME_FROM_HELPER - 64 * 1024) as usize;
+
+/// The bytes a packed array reserves for its key and its length prefix
+pub const PACKED_PREFIX: usize = 5;
+
+/// The bytes a builder may still add to a frame; every record is counted with prost's exact length before it is added, and one that does not fit waits for the next frame
+// Copy on purpose: a builder tries a record against a copy and keeps the copy only when the record fits
+#[derive(Clone, Copy, Debug)]
+pub struct Budget {
+    left: usize,
+}
+
+impl Budget {
+    pub fn new(total: usize) -> Self {
+        Self { left: total }
+    }
+
+    pub fn left(&self) -> usize {
+        self.left
+    }
+
+    pub fn fits(&self, bytes: usize) -> bool {
+        bytes <= self.left
+    }
+
+    /// Takes `bytes` when they fit; otherwise nothing is taken
+    pub fn try_spend(&mut self, bytes: usize) -> bool {
+        match self.left.checked_sub(bytes) {
+            Some(left) => {
+                self.left = left;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Takes `bytes` whether they fit or not, for what must go out (the values of the rows the app holds), which fits by construction
+    pub fn spend(&mut self, bytes: usize) {
+        self.left = self.left.saturating_sub(bytes);
+    }
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self::new(FRAME_BUDGET)
+    }
+}
+
+/// The bytes of one record of a repeated message field: its key, its length prefix and the message
+pub fn record_len<M: Message>(tag: u32, message: &M) -> usize {
+    prost::encoding::message::encoded_len(tag, message)
+}
+
+/// The bytes of one varint
+pub fn varint_len(value: u64) -> usize {
+    prost::encoding::encoded_len_varint(value)
+}
+
 #[derive(Debug)]
 pub enum FrameError {
     TooLarge { len: u64, cap: u32 },
@@ -225,9 +284,44 @@ mod tests {
             .unwrap()
             .unwrap();
         match envelope.body {
-            Some(Body::Sample(sample)) => assert_eq!(sample.new_processes.len(), entries),
+            Some(Body::Sample(sample)) => assert_eq!(sample.added.len(), entries),
             other => panic!("not a sample: {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_budget_leaves_64_kib_under_the_cap() {
+        assert_eq!(FRAME_BUDGET, 16_711_680);
+        assert_eq!(Budget::default().left(), FRAME_BUDGET);
+    }
+
+    #[test]
+    fn a_budget_takes_what_fits_and_nothing_of_what_does_not() {
+        let mut budget = Budget::new(10);
+        assert!(budget.try_spend(7));
+        assert!(!budget.try_spend(4));
+        assert_eq!(budget.left(), 3);
+        assert!(budget.fits(3) && !budget.fits(4));
+        budget.spend(100);
+        assert_eq!(budget.left(), 0);
+        assert!(budget.try_spend(0));
+    }
+
+    #[test]
+    fn record_len_is_the_length_of_the_record_on_the_wire() {
+        use crate::v1::User;
+        for name in [0, 10, 200] {
+            let user = User {
+                uid: 1000,
+                name: vec![b'u'; name],
+            };
+            let mut wire = Vec::new();
+            prost::encoding::message::encode(5, &user, &mut wire);
+            assert_eq!(record_len(5, &user), wire.len());
+        }
+        assert_eq!(varint_len(127), 1);
+        assert_eq!(varint_len(128), 2);
+        assert_eq!(varint_len(u64::MAX), 10);
     }
 
     #[test]

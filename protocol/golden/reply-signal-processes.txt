@@ -1,0 +1,3 @@
+envelope
+  reply id=1
+    signal_processes results=[ERROR_NONE,ERROR_NO_SUCH_PROCESS,ERROR_PROTECTED]

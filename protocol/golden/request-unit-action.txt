@@ -1,0 +1,3 @@
+envelope
+  request id=3
+    unit_action bus=BUS_USER unit="example.service" verb=UNIT_VERB_RESTART

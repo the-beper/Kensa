@@ -1,0 +1,4 @@
+envelope
+  event
+    units bus=BUS_USER removed=["gone.service"] complete=true
+      units name="c.service" description="Third" load_state="loaded" active_state="failed" sub_state="failed"
