@@ -2,7 +2,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Kensa contributors -->
 <!-- SPDX-License-Identifier: CC0-1.0 -->
 <component type="desktop-application">
-  <id>io.github.the_beper.kensa</id>
+  <id>io.github.the_beper.Kensa</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <developer id="io.github.the_beper">
@@ -14,7 +14,7 @@
     <p>Kensa is a task manager and system monitor for KDE Plasma. It is in early development: this version opens a window with nothing to monitor yet.</p>
     <p>The planned pages show the processes and apps that run on the system and how they use the processor, memory, disks, network, and graphics card. Further pages will list the services and startup apps.</p>
   </description>
-  <launchable type="desktop-id">io.github.the_beper.kensa.desktop</launchable>
+  <launchable type="desktop-id">io.github.the_beper.Kensa.desktop</launchable>
   <translation type="gettext">kensa</translation>
   <url type="homepage">https://github.com/the-beper/Kensa</url>
   <url type="bugtracker">https://github.com/the-beper/Kensa/issues</url>

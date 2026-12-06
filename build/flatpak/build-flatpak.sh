@@ -39,7 +39,7 @@ fi
 cd "$root"
 # flatpak-builder runs `git init` for its sources: this names the initial branch and silences git's hint
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=init.defaultBranch GIT_CONFIG_VALUE_0=main
-id=io.github.the_beper.kensa
+id=io.github.the_beper.Kensa
 # The build tree holds symlinks to /run, which on the host leads into the document portal and makes file scanners (editors, language servers) walk the whole home through it: it stays in the volume, not in the checkout
 builder=/var/lib/flatpak/builder
 repo=$(readlink -m "${KENSA_FLATPAK_REPO:-dist/flatpak-repo}")

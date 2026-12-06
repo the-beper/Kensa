@@ -57,7 +57,7 @@ class ChangeSelection(unittest.TestCase):
 
     def test_a_source_change_requires_the_checks_and_the_packaging(self) -> None:
         for path in ("src/main.cpp", "src/qml/Main.qml", "helper/src/main.rs", "helper/Cargo.toml", "Cargo.toml", "Cargo.lock",
-                     "rust-toolchain.toml", "CMakeLists.txt", "cmake/KensaTests.cmake", "po/it.po", "data/io.github.the_beper.kensa.desktop",
+                     "rust-toolchain.toml", "CMakeLists.txt", "cmake/KensaTests.cmake", "po/it.po", "data/io.github.the_beper.Kensa.desktop",
                      "LICENSES/GPL-3.0-or-later.txt", "REUSE.toml"):
             with self.subTest(path=path):
                 self.commit_file(path)
@@ -84,7 +84,7 @@ class ChangeSelection(unittest.TestCase):
                 self.git("reset", "-q", "--hard", self.base)
 
     def test_the_build_scripts_and_the_workflows_require_the_packaging(self) -> None:
-        for path in ("build/flatpak/io.github.the_beper.kensa.yml", "build/flatpak/runtime-pins.conf", "build/flatpak/test-flatpak.sh",
+        for path in ("build/flatpak/io.github.the_beper.Kensa.yml", "build/flatpak/runtime-pins.conf", "build/flatpak/test-flatpak.sh",
                      "build/check.sh", "build/release/pull-pinned-image.sh", ".github/workflows/ci.yml"):
             with self.subTest(path=path):
                 self.commit_file(path)

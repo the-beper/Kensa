@@ -18,7 +18,7 @@ The Flatpak runs on `org.kde.Platform` 6.11 from Flathub. These libraries come w
 
 ## Built into the Flatpak
 
-The manifest, `build/flatpak/io.github.the_beper.kensa.yml`, builds `kensa-helper` as a static binary for the `<arch>-unknown-linux-musl` target with the official Rust archives of the release in `rust-toolchain.toml` , pinned by SHA-256 per arch: `rustc` and `cargo` are build tools and are not shipped, and the target's `rust-std` archive provides the libraries linked into the helper:
+The manifest, `build/flatpak/io.github.the_beper.Kensa.yml`, builds `kensa-helper` as a static binary for the `<arch>-unknown-linux-musl` target with the official Rust archives of the release in `rust-toolchain.toml` , pinned by SHA-256 per arch: `rustc` and `cargo` are build tools and are not shipped, and the target's `rust-std` archive provides the libraries linked into the helper:
 
 | Component | Used for | License |
 | --- | --- | --- |

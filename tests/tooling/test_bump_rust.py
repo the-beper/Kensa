@@ -17,7 +17,7 @@ VERIFIER = bump_rust.load_verifier()
 
 TOOLCHAIN = (ROOT / "rust-toolchain.toml").read_text(encoding="utf-8")
 CONTAINERFILE = (ROOT / "build/Containerfile").read_text(encoding="utf-8")
-MANIFEST = (ROOT / "build/flatpak/io.github.the_beper.kensa.yml").read_text(encoding="utf-8")
+MANIFEST = (ROOT / "build/flatpak/io.github.the_beper.Kensa.yml").read_text(encoding="utf-8")
 
 
 def channel(version: str, date: str = "2030-01-02", skip: tuple[str, str] | None = None) -> str:

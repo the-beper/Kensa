@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Kensa contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-app-id: io.github.the_beper.kensa
+app-id: io.github.the_beper.Kensa
 runtime: org.kde.Platform
 runtime-version: "6.11"
 sdk: org.kde.Sdk
@@ -19,7 +19,7 @@ finish-args:
   - --device=dri
   # Starts kensa-helper on the host through the session helper's HostCommand: the one way out of the sandbox, by design; without it Kensa runs the helper in the sandbox and shows system-wide counters only
   - --talk-name=org.freedesktop.Flatpak
-  # Single instance (KDBusService) owns io.github.the_beper.kensa: Flatpak lets an app own its id without a grant, and Flathub's linter refuses one
+  # Single instance (KDBusService) owns io.github.the_beper.Kensa: Flatpak lets an app own its id without a grant, and Flathub's linter refuses one
 
 cleanup:
   - /include

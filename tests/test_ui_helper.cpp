@@ -83,7 +83,7 @@ class TestUiHelper : public UiTestCase {
         const QString text = box->property("text").toString();
         QVERIFY(text.contains(QStringLiteral("flatpak override --user "
                                              "--talk-name=org.freedesktop.Flatpak "
-                                             "io.github.the_beper.kensa")));
+                                             "io.github.the_beper.Kensa")));
         QVERIFY(text.contains(QStringLiteral("processes")));
         QVERIFY(!text.endsWith(QLatin1Char('.')));
         // The command is drawn, not only set

@@ -43,7 +43,7 @@ path = [
     "build/release/verify_action_pins.py",
     "build/release/verify_flatpak_permissions.py",
     "cmake/KensaTests.cmake",
-    "data/io.github.the_beper.kensa.desktop",
+    "data/io.github.the_beper.Kensa.desktop",
     "po/LINGUAS",
     "po/POTFILES.in",
     "po/extract.sh",
@@ -92,7 +92,7 @@ path = [
     "build/Containerfile",
     "build/check.sh",
     "build/flatpak/build-flatpak.sh",
-    "build/flatpak/io.github.the_beper.kensa.yml",
+    "build/flatpak/io.github.the_beper.Kensa.yml",
     "build/flatpak/runtime-pins.conf",
     "build/release/verify_runtime_pins.py",
 ]
@@ -102,7 +102,7 @@ SPDX-License-Identifier = "GPL-3.0-or-later"
 
 # The AppStream metadata is CC0, as its metadata_license says; adapted from Kinefin's
 [[annotations]]
-path = "data/io.github.the_beper.kensa.metainfo.xml"
+path = "data/io.github.the_beper.Kensa.metainfo.xml"
 precedence = "override"
 SPDX-FileCopyrightText = ["2026 Kensa contributors", "2026 Kinefin contributors"]
 SPDX-License-Identifier = "CC0-1.0"

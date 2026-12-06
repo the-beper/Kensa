@@ -115,14 +115,14 @@ endforeach()
 add_custom_target(kensa-translations ALL DEPENDS ${KENSA_MO_FILES})
 
 install(TARGETS kensa ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})
-install(FILES data/io.github.the_beper.kensa.desktop DESTINATION ${KDE_INSTALL_APPDIR})
-install(FILES data/io.github.the_beper.kensa.metainfo.xml DESTINATION ${KDE_INSTALL_METAINFODIR})
+install(FILES data/io.github.the_beper.Kensa.desktop DESTINATION ${KDE_INSTALL_APPDIR})
+install(FILES data/io.github.the_beper.Kensa.metainfo.xml DESTINATION ${KDE_INSTALL_METAINFODIR})
 install(DIRECTORY data/icons/hicolor DESTINATION ${KDE_INSTALL_ICONDIR})
 # The notices of build/license-files.txt: Kensa's own and those of the crates linked into the helper
 file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/build/license-files.txt KENSA_LICENSE_FILES REGEX "^[^#]")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/build/license-files.txt)
 list(TRANSFORM KENSA_LICENSE_FILES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/)
-install(FILES ${KENSA_LICENSE_FILES} DESTINATION ${KDE_INSTALL_DATAROOTDIR}/licenses/io.github.the_beper.kensa)
+install(FILES ${KENSA_LICENSE_FILES} DESTINATION ${KDE_INSTALL_DATAROOTDIR}/licenses/io.github.the_beper.Kensa)
 
 include(CTest)
 if(BUILD_TESTING)

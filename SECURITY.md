@@ -9,7 +9,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 Use GitHub's private security advisory (`https://github.com/the-beper/Kensa/security/advisories/new`), not a public issue. There is no security team, just one maintainer; for anything time-critical, say so in the advisory text.
 
-Please include the version or commit (`flatpak info io.github.the_beper.kensa` shows the version), how it was installed (a Flatpak bundle or a build from source), your distribution and desktop, and a minimal reproduction. Leave out process lists, command lines, user names and logs that you do not want to publish.
+Please include the version or commit (`flatpak info io.github.the_beper.Kensa` shows the version), how it was installed (a Flatpak bundle or a build from source), your distribution and desktop, and a minimal reproduction. Leave out process lists, command lines, user names and logs that you do not want to publish.
 
 ## Supported versions
 
@@ -31,7 +31,7 @@ The manifest grants the baseline of a desktop app and one way out of the sandbox
 | `--device=dri` | The GPU, for Qt Quick's hardware rendering |
 | `--talk-name=org.freedesktop.Flatpak` | Starts `kensa-helper` on the host through the Flatpak session helper ([Host access](#host-access)) |
 
-The manifest grants no network access, no file-system access and no other bus access. The KDE runtime adds its own to every KDE app: read-only access to `~/.config/kdeglobals`, for the colour scheme and fonts, and talk access to three session-bus names, `org.kde.KGlobalSettings`, `org.kde.kconfig.notify` and `com.canonical.AppMenu.Registrar`. The single-instance name `io.github.the_beper.kensa` is under the app's own id and needs no grant. The smoke test, `build/flatpak/test-flatpak.sh`, compares the grants of the installed app, the runtime's included, with the allowlist in `build/release/verify_flatpak_permissions.py`, and a new grant changes the manifest, the allowlist and this page in the same change.
+The manifest grants no network access, no file-system access and no other bus access. The KDE runtime adds its own to every KDE app: read-only access to `~/.config/kdeglobals`, for the colour scheme and fonts, and talk access to three session-bus names, `org.kde.KGlobalSettings`, `org.kde.kconfig.notify` and `com.canonical.AppMenu.Registrar`. The single-instance name `io.github.the_beper.Kensa` is under the app's own id and needs no grant. The smoke test, `build/flatpak/test-flatpak.sh`, compares the grants of the installed app, the runtime's included, with the allowlist in `build/release/verify_flatpak_permissions.py`, and a new grant changes the manifest, the allowlist and this page in the same change.
 
 ### Host access
 
@@ -47,7 +47,7 @@ The manifest grants no network access, no file-system access and no other bus ac
 | Version check | The interface compares the helper's version with its own: a helper on the host of another version is killed and the sandboxed one runs. The helper also reports whether the path the app gave it is the file it runs from (same device and inode), which is informational at the start. This is not a defence for `pkexec`: on a user installation the same user can swap the file after the check, so a later `pkexec` call must not rely on it |
 | Development override | `KENSA_HELPER` names the helper of a development build, and is honoured only where there is no Flatpak sandbox (no `/.flatpak-info`); in the sandbox it would name a file to run on the host, so it is ignored there |
 
-Removing the grant, with Flatseal or `flatpak override --user --no-talk-name=org.freedesktop.Flatpak io.github.the_beper.kensa`, leaves Kensa in a degraded mode: the same helper runs inside the sandbox and shows system-wide counters only, and a message says how to restore access. The design and the rules the helper follows are in the [architecture overview](docs/architecture.md#helper-security-rules).
+Removing the grant, with Flatseal or `flatpak override --user --no-talk-name=org.freedesktop.Flatpak io.github.the_beper.Kensa`, leaves Kensa in a degraded mode: the same helper runs inside the sandbox and shows system-wide counters only, and a message says how to restore access. The design and the rules the helper follows are in the [architecture overview](docs/architecture.md#helper-security-rules).
 
 Kensa does not request system-bus names, the session-bus name `org.freedesktop.systemd1`, network access, `--device=all`, `host-root`, access to `/sys`, `/run/udev` or the journal files, or file-system grants for desktop and autostart files: the helper covers what they would give, behind a closed set of requests.
 

@@ -16,7 +16,7 @@ body:
     id: version
     attributes:
       label: Kensa version
-      description: "`flatpak info io.github.the_beper.kensa` shows it; for a build from source, give the commit."
+      description: "`flatpak info io.github.the_beper.Kensa` shows it; for a build from source, give the commit."
       placeholder: "X.Y.Z"
     validations:
       required: true
@@ -32,5 +32,5 @@ body:
     id: logs
     attributes:
       label: Log output
-      description: "Optional. The terminal output of `flatpak run io.github.the_beper.kensa` around the problem. It can name processes, command lines and users of your computer: remove what you do not want to publish."
+      description: "Optional. The terminal output of `flatpak run io.github.the_beper.Kensa` around the problem. It can name processes, command lines and users of your computer: remove what you do not want to publish."
       render: shell

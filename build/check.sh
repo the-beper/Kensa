@@ -52,7 +52,7 @@ if [ "$phase" != build ]; then
     step "Metainfo and desktop file"
     xmllint --noout data/*.metainfo.xml
     appstreamcli validate --no-net data/*.metainfo.xml
-    desktop-file-validate data/io.github.the_beper.kensa.desktop
+    desktop-file-validate data/io.github.the_beper.Kensa.desktop
 
     step "Translations"
     po/extract.sh --check

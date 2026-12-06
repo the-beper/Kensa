@@ -65,14 +65,14 @@ int main(int argc, char *argv[])
         QQuickStyle::setStyle(QStringLiteral("org.kde.desktop"));
     // The window icon falls back to a stock one while the app icon is not installed
     QApplication::setWindowIcon(
-        QIcon::fromTheme(QStringLiteral("io.github.the_beper.kensa"),
+        QIcon::fromTheme(QStringLiteral("io.github.the_beper.Kensa"),
                          QIcon::fromTheme(QStringLiteral("utilities-system-monitor"))));
     KLocalizedString::setApplicationDomain("kensa");
-    KAboutData aboutData(QStringLiteral("kensa"), QStringLiteral("Kensa"),
+    KAboutData aboutData(QStringLiteral("Kensa"), QStringLiteral("Kensa"),
                          QStringLiteral(KENSA_VERSION));
-    // KAboutData::setApplicationData overwrites the QCoreApplication metadata, so these are set here: KDBusService names the instance io.github.the_beper.kensa after them, the app id
+    // KAboutData::setApplicationData overwrites the QCoreApplication metadata, so these are set here: KDBusService names the instance io.github.the_beper.Kensa after them, the app id
     aboutData.setOrganizationDomain(QByteArrayLiteral("the_beper.github.io"));
-    aboutData.setDesktopFileName(QStringLiteral("io.github.the_beper.kensa"));
+    aboutData.setDesktopFileName(QStringLiteral("io.github.the_beper.Kensa"));
     aboutData.setShortDescription(i18nc("@info", "Task manager and system monitor for KDE Plasma"));
     aboutData.setLicense(KAboutLicense::GPL_V3, KAboutLicense::OrLaterVersions);
     aboutData.setCopyrightStatement(QStringLiteral("© 2026 Kensa contributors"));

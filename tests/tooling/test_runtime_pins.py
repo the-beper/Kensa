@@ -18,7 +18,7 @@ FILES = (
     "build/flatpak/runtime-pins.conf",
     "build/flatpak/build-flatpak.sh",
     "build/flatpak/test-flatpak.sh",
-    "build/flatpak/io.github.the_beper.kensa.yml",
+    "build/flatpak/io.github.the_beper.Kensa.yml",
     "build/release/verify_runtime_pins.py",
     "rust-toolchain.toml",
 )

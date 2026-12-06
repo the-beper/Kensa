@@ -16,7 +16,7 @@ const SIGKILL: i32 = 9;
 const SIGTERM: i32 = 15;
 const PF_KTHREAD: u64 = 0x0020_0000;
 // A guard against mistakes, not a security boundary: any user can name a scope like this, and the cgroup text is the target's own to write
-const OWN_SCOPE_PREFIX: &[u8] = b"app-flatpak-io.github.the_beper.kensa-";
+const OWN_SCOPE_PREFIX: &[u8] = b"app-flatpak-io.github.the_beper.Kensa-";
 const OWN_SCOPE_SUFFIX: &[u8] = b".scope";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,19 +282,19 @@ mod tests {
 
     #[test]
     fn kensas_own_scope_is_found_by_its_name_only() {
-        let own = b"0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-io.github.the_beper.kensa-4242.scope\n";
+        let own = b"0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-io.github.the_beper.Kensa-4242.scope\n";
         assert!(in_own_scope(own));
         assert!(in_own_scope(
-            b"0::/app.slice/app-flatpak-io.github.the_beper.kensa-4242.scope/sub\n"
+            b"0::/app.slice/app-flatpak-io.github.the_beper.Kensa-4242.scope/sub\n"
         ));
         assert!(in_own_scope(
-            b"1:name=x:/a\n0::/app-flatpak-io.github.the_beper.kensa-1.scope\n"
+            b"1:name=x:/a\n0::/app-flatpak-io.github.the_beper.Kensa-1.scope\n"
         ));
         for other in [
             &b"0::/user.slice/session-2.scope\n"[..],
-            b"0::/app-flatpak-io.github.the_beper.kensa-4242.service\n",
+            b"0::/app-flatpak-io.github.the_beper.Kensa-4242.service\n",
             b"0::/app-flatpak-io.github.other-1.scope\n",
-            b"0::/x-app-flatpak-io.github.the_beper.kensa-4242.scope\n",
+            b"0::/x-app-flatpak-io.github.the_beper.Kensa-4242.scope\n",
             b"",
         ] {
             assert!(!in_own_scope(other), "{other:?}");
