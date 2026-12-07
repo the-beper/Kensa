@@ -68,13 +68,15 @@ class HostLauncher : public QObject {
         // Where the helper file is, in the sandbox, and the folder of the app in it
         QString helperPath;
         QString sandboxAppDir = QStringLiteral("/app");
+        // The folder the helper reads /proc and the rest from instead of the system's, for a development run; empty is the system, and only a native start passes it
+        QString helperRoot;
         // Its presence says the app runs in a Flatpak sandbox
         QString flatpakInfo = QStringLiteral("/.flatpak-info");
         // The session bus the Flatpak calls go to; unset is the session bus
         std::optional<QDBusConnection> bus;
         Timing timing;
 
-        // The settings of this process: the installed helper, or the one KENSA_HELPER names outside a Flatpak sandbox
+        // The settings of this process: the installed helper, or the one KENSA_HELPER names, and the root KENSA_HELPER_ROOT names, outside a Flatpak sandbox
         static Config forThisProcess();
     };
 

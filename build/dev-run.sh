@@ -10,7 +10,7 @@ usage() {
     cat <<'EOF'
 usage: build/dev-run.sh [--shots=STEP,...] [kensa options...]
 
-Builds the development tree of this checkout (/buildtmp/<checkout>/dev, in the volume of build/build-env.sh) and runs Kensa from the development image (build/dev.Containerfile) on the desktop's Wayland session. Its data lives on a tmpfs, so nothing outlives the run and the Flatpak's ~/.var/app is never read or written.
+Builds the development tree of this checkout (/buildtmp/<checkout>/dev, in the volume of build/build-env.sh) and the helper with cargo, and runs Kensa from the development image (build/dev.Containerfile) on the desktop's Wayland session, with that helper as its child. Its data lives on a tmpfs, so nothing outlives the run and the Flatpak's ~/.var/app is never read or written.
 
   --shots=STEP,...   render the steps offscreen instead and save one PNG of the window per step in tmp/shots (KENSA_DEV_SIZE=WxH, default 1280x800), then exit: nothing appears on the desktop. The only step is start, the page that opens
 
@@ -32,13 +32,14 @@ fi
 
 dev=/buildtmp/$(basename "$root")/dev
 if [ -z "${KENSA_DEV_NO_BUILD:-}" ]; then
-    # Below the core count, as in build/check.sh; build-env.sh passes the variable on
+    # Below the core count, as in build/check.sh; build-env.sh passes the variables on
     jobs=$(($(nproc) - 1))
     [ "$jobs" -ge 1 ] || jobs=1
     CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-$jobs}
-    export CMAKE_BUILD_PARALLEL_LEVEL
+    CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-$jobs}
+    export CMAKE_BUILD_PARALLEL_LEVEL CARGO_BUILD_JOBS
     # shellcheck disable=SC2016
-    "$root/build/build-env.sh" sh -c 'cmake -S "$0" -B "$1" -G Ninja -DBUILD_TESTING=ON >/dev/null && nice -n 19 cmake --build "$1" --target kensa' "$root" "$dev"
+    "$root/build/build-env.sh" sh -c 'cmake -S "$0" -B "$1" -G Ninja -DBUILD_TESTING=ON >/dev/null && nice -n 19 cmake --build "$1" --target kensa && nice -n 19 cargo build --locked --bin kensa-helper' "$root" "$dev"
 fi
 
 podman image exists "$image" || podman build -t "$image" -f "$root/build/dev.Containerfile" "$root/build"
@@ -53,6 +54,11 @@ if [ -f "$kdeglobals" ]; then
 fi
 # The app's own icons are installed by the packages, not by the development tree
 set -- -v "$root/data/icons:/host-data/icons:ro" -e XDG_DATA_DIRS=/host-data:/usr/local/share:/usr/share "$@"
+# The helper that cargo built runs as the app's child: /proc/stat and /proc/meminfo are not namespaced, so the totals are the host's, while the processes would be the container's
+helper=$root/target/debug/kensa-helper
+if [ -x "$helper" ]; then
+    set -- -v "$helper:/opt/kensa-helper:ro" -e KENSA_HELPER=/opt/kensa-helper "$@"
+fi
 
 if [ -n "$shots" ]; then
     mkdir -p "$root/tmp/shots"

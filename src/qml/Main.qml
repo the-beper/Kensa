@@ -3,6 +3,7 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
+import org.kde.coreaddons as KCoreAddons
 import org.kde.kirigami as Kirigami
 import org.kde.ki18n
 
@@ -11,6 +12,9 @@ Kirigami.ApplicationWindow {
 
     // Starts and supervises the helper; the application creates it
     required property HostLauncher helper
+
+    // The processor and memory totals of the helper's last sample, which the start page shows
+    required property SystemTotals totals
 
     readonly property string overrideCommand: "flatpak override --user --talk-name=org.freedesktop.Flatpak io.github.the_beper.Kensa"
 
@@ -107,15 +111,52 @@ Kirigami.ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
 
-                Kirigami.PlaceholderMessage {
-                    objectName: "startPlaceholder"
-                    // A message box above it can leave less room than it needs at the smallest window: the box matters more
-                    visible: parent.height >= implicitHeight
+                ColumnLayout {
+                    id: startGroup
+
                     anchors.centerIn: parent
                     width: parent.width
-                    icon.name: "io.github.the_beper.Kensa"
-                    text: KI18n.i18nc("@title the application name, shown above its description", "Kensa")
-                    explanation: KI18n.i18nc("@info", "Task manager and system monitor, in early development")
+                    spacing: Kirigami.Units.gridUnit
+
+                    Kirigami.PlaceholderMessage {
+                        objectName: "startPlaceholder"
+
+                        // A message box above it can leave less room than the page needs at the smallest window: the box and the totals matter more
+                        visible: startGroup.parent.height >= implicitHeight + (totalsForm.visible ? totalsForm.implicitHeight + startGroup.spacing : 0)
+                        Layout.fillWidth: true
+                        icon.name: "io.github.the_beper.Kensa"
+                        text: KI18n.i18nc("@title the application name, shown above its description", "Kensa")
+                        explanation: KI18n.i18nc("@info", "Task manager and system monitor, in early development")
+                    }
+
+                    Kirigami.FormLayout {
+                        id: totalsForm
+
+                        objectName: "systemTotals"
+
+                        Layout.fillWidth: true
+                        visible: window.totals.known
+
+                        QQC2.Label {
+                            objectName: "cpuTotal"
+
+                            textFormat: Text.PlainText
+                            Kirigami.FormData.label: KI18n.i18nc("@label the share of the processor in use", "Processor:")
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: KI18n.i18nc("@item the share of the processor in use, from 0 to 100, as in 25%", "%1%", Math.round(window.totals.cpuPermille / 10))
+                        }
+
+                        QQC2.Label {
+                            objectName: "memoryTotal"
+
+                            textFormat: Text.PlainText
+                            Kirigami.FormData.label: KI18n.i18nc("@label the memory in use", "Memory:")
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: KI18n.i18nc("@item %1 is the memory in use and %2 the total memory, each with its unit, as in 4.0 GiB of 16.0 GiB", "%1 of %2", KCoreAddons.Format.formatByteSize(window.totals.memoryUsedBytes, 1), KCoreAddons.Format.formatByteSize(window.totals.memoryTotalBytes, 1))
+                        }
+                    }
                 }
             }
 

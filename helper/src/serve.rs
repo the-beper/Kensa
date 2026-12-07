@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `serve`: how the helper starts on the host or in the sandbox, and the frames it speaks on the socket
 //!
-//! Every frame is a 4-byte little-endian length and one `Envelope` (`kensa_helper::frame`). The helper writes `Hello` first, at once. The app then sends `Configure`, and the helper sends a `Sample` on its own timer one interval later and every interval after that, with one sample outstanding at a time: a tick that finds the previous sample unacknowledged sends nothing and counts in `skipped`. Every request is answered with `ERROR_UNSUPPORTED`, since no kind is served yet. A violation (a frame over its cap, a body that does not decode, a `Configure` out of bounds, a request id that does not increase) ends the run with one line on stderr and exit code 1; the end of the stream between two frames ends it with 0
+//! Every frame is a 4-byte little-endian length and one `Envelope` (`kensa_helper::frame`). The helper writes `Hello` first, at once. The app then sends `Configure`, and the helper sends a `Sample` on its own timer one interval later and every interval after that, with one sample outstanding at a time: a tick that finds the previous sample unacknowledged sends nothing and counts in `skipped`. A sample carries the header and, unless paused, the `system` part read from `/proc` (under `--root` when given). The first `Configure` that is not paused makes one scan whose result is dropped, so that the counters that rates are taken from exist when the first sample is built; a pause does not prime again, and the first sample after it carries rates over the pause. Every request is answered with `ERROR_UNSUPPORTED`, since no kind is served yet. A violation (a frame over its cap, a body that does not decode, a `Configure` out of bounds, a request id that does not increase) ends the run with one line on stderr and exit code 1; the end of the stream between two frames ends it with 0
 //!
 //! Three kinds of thread keep the helper from blocking on its peer. The reader decodes frames, checks them, answers requests and hands `Configure` and `Ack` to the sampler; it blocks when the queue of the writer is full, which is the backpressure on a peer that floods requests. The sampler (the calling thread) owns the timer, the credit and the sample builder. The writer is the only code that writes the socket and drains a queue of 8 frames plus one slot for the sample, so frames never interleave and a slow peer never stops the timer
 
@@ -29,6 +29,7 @@ use kensa_helper::limits::{self, MAX_INTERVAL_MS, MIN_INTERVAL_MS};
 use kensa_helper::sample::{ColumnSet, Config, Header, Mode, SampleBuilder, Table};
 use kensa_helper::v1::{self, envelope::Body};
 
+use crate::collect::system::SystemSampler;
 use crate::{probe, sys};
 
 const DEFAULT_FD: RawFd = 3;
@@ -52,13 +53,15 @@ const IDLE: Duration = Duration::from_secs(3600);
 pub struct Args {
     fd: RawFd,
     host_path: Option<PathBuf>,
+    root: Option<PathBuf>,
     sandboxed: bool,
 }
 
-/// Parses `serve [--fd=N] [--host-path=ABSOLUTE PATH] [--sandboxed]`, each option at most once
+/// Parses `serve [--fd=N] [--host-path=ABSOLUTE PATH] [--root=ABSOLUTE PATH] [--sandboxed]`, each option at most once
 pub fn parse<S: AsRef<OsStr>>(args: &[S]) -> Option<Args> {
     let mut fd = None;
     let mut host_path = None;
+    let mut root = None;
     let mut sandboxed = false;
     for arg in args {
         let arg = arg.as_ref().as_bytes();
@@ -68,14 +71,17 @@ pub fn parse<S: AsRef<OsStr>>(args: &[S]) -> Option<Args> {
             }
         } else if let Some(value) = arg.strip_prefix(b"--fd=") {
             set_once(&mut fd, parse_fd(value)?)?;
+        } else if let Some(value) = arg.strip_prefix(b"--root=") {
+            set_once(&mut root, parse_absolute_path(value)?)?;
         } else {
             let value = arg.strip_prefix(b"--host-path=")?;
-            set_once(&mut host_path, parse_host_path(value)?)?;
+            set_once(&mut host_path, parse_absolute_path(value)?)?;
         }
     }
     Some(Args {
         fd: fd.unwrap_or(DEFAULT_FD),
         host_path,
+        root,
         sandboxed,
     })
 }
@@ -104,7 +110,7 @@ fn parse_fd(text: &[u8]) -> Option<RawFd> {
     (fd >= DEFAULT_FD && fd != OWN_FILE_FD).then_some(fd)
 }
 
-fn parse_host_path(text: &[u8]) -> Option<PathBuf> {
+fn parse_absolute_path(text: &[u8]) -> Option<PathBuf> {
     let valid = text.first() == Some(&b'/') && text.len() <= MAX_PATH;
     valid.then(|| PathBuf::from(OsStr::from_bytes(text)))
 }
@@ -122,6 +128,17 @@ fn host_path_status(path: Option<&Path>, exe: &Path) -> v1::HostPathCheck {
             v1::HostPathCheck::Same
         }
         _ => v1::HostPathCheck::Different,
+    }
+}
+
+/// The mode of a scan under these settings
+fn mode_of(settings: &Settings, sandboxed: bool) -> Mode {
+    if settings.paused {
+        Mode::Paused
+    } else if sandboxed || settings.hidden {
+        Mode::Hidden
+    } else {
+        Mode::Foreground
     }
 }
 
@@ -398,11 +415,18 @@ fn sample_loop(
     let mut seq = 0_u64;
     let mut unacked: Option<u64> = None;
     let mut skipped = 0_u32;
+    let mut primed = false;
     loop {
         let wait = next_tick.map_or(IDLE, |at| at.saturating_duration_since(Instant::now()));
         match events.recv_timeout(wait) {
             Ok(Input::Configure(new)) => {
-                if settings.as_ref().map(|old| old.interval) != Some(new.interval) {
+                // The scan only sets the counters that the first sample's rates are taken from, so the timer starts again after it
+                let primes = !new.paused && !primed;
+                if primes {
+                    primed = true;
+                    scan(mode_of(&new, sandboxed));
+                }
+                if primes || settings.as_ref().map(|old| old.interval) != Some(new.interval) {
                     next_tick = Some(Instant::now() + new.interval);
                 }
                 settings = Some(new);
@@ -424,13 +448,7 @@ fn sample_loop(
                     skipped = skipped.saturating_add(1);
                     continue;
                 }
-                let mode = if current.paused {
-                    Mode::Paused
-                } else if sandboxed || current.hidden {
-                    Mode::Hidden
-                } else {
-                    Mode::Foreground
-                };
+                let mode = mode_of(current, sandboxed);
                 let monotonic_ns = sys::monotonic_ns()
                     .map_err(|error| format!("cannot read the clock: {error}"))?;
                 let table = if mode == Mode::Paused {
@@ -486,6 +504,7 @@ pub fn run(args: Args) -> u8 {
         helper_version: env!("CARGO_PKG_VERSION").to_owned(),
         schema_id: SCHEMA_ID,
         limits: Some(limits::announced()),
+        // The probes describe where the helper itself runs, so they read the real /proc and /sys whatever `--root` says
         capabilities: Some(probe::capabilities(args.sandboxed)),
         pid: std::process::id(),
         process_name: probe::process_name(),
@@ -493,7 +512,12 @@ pub fn run(args: Args) -> u8 {
         host_path_check: host_path_status(args.host_path.as_deref(), Path::new("/proc/self/exe"))
             .into(),
     };
-    match session(stream, hello, |_| Table::default()) {
+    let mut system = SystemSampler::new(args.root.unwrap_or_else(|| PathBuf::from("/")));
+    let scan = move |_: Mode| Table {
+        system: Some(system.sample()),
+        ..Table::default()
+    };
+    match session(stream, hello, scan) {
         Ok(()) => crate::EXIT_OK,
         Err(reason) => {
             complain(&reason);
@@ -507,19 +531,25 @@ mod tests {
     use super::*;
     use kensa_helper::frame::write_frame;
     use kensa_helper::sample::Process;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     const WAIT: Duration = Duration::from_secs(10);
     const FAST: u32 = MIN_INTERVAL_MS;
 
     #[test]
     fn serve_options_parse_once_each() {
-        let parsed = parse(&["--fd=7", "--host-path=/home/u/helper", "--sandboxed"]);
+        let parsed = parse(&[
+            "--fd=7",
+            "--host-path=/home/u/helper",
+            "--root=/tmp/host",
+            "--sandboxed",
+        ]);
         assert_eq!(
             parsed,
             Some(Args {
                 fd: 7,
                 host_path: Some(PathBuf::from("/home/u/helper")),
+                root: Some(PathBuf::from("/tmp/host")),
                 sandboxed: true,
             })
         );
@@ -529,6 +559,7 @@ mod tests {
             Some(Args {
                 fd: 3,
                 host_path: None,
+                root: None,
                 sandboxed: false,
             })
         );
@@ -536,7 +567,7 @@ mod tests {
 
     #[test]
     fn serve_refuses_what_is_not_in_its_grammar() {
-        let cases: [&[&str]; 17] = [
+        let cases: [&[&str]; 20] = [
             &["--fd"],
             &["--fd="],
             &["--fd=2"],
@@ -552,7 +583,10 @@ mod tests {
             &["--sandboxed", "--sandboxed"],
             &["--sandboxed=1"],
             &["serve"],
-            &["--root=/"],
+            &["--root=relative/host"],
+            &["--root="],
+            &["--root=/a", "--root=/b"],
+            &["--root"],
             &["-fd=3"],
         ];
         for args in cases {
@@ -560,6 +594,10 @@ mod tests {
         }
         let non_utf8 = OsStr::from_bytes(b"--host-path=/a\xff");
         assert!(parse(&[non_utf8]).is_some());
+        // Both paths are bounded in length
+        let longest = format!("--root=/{}", "a".repeat(MAX_PATH - 1));
+        assert!(parse(&[longest.as_str()]).is_some());
+        assert_eq!(parse(&[format!("{longest}a")]), None);
     }
 
     #[test]
@@ -935,7 +973,57 @@ mod tests {
             sample.added.len() + sample.users.len() + sample.apps.len(),
             0
         );
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // The priming scan and the one of the sample
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        end_clean(peer, worker);
+    }
+
+    fn numbered_system(call: u64) -> Table {
+        Table {
+            system: Some(v1::System {
+                uptime_ms: call,
+                ..v1::System::default()
+            }),
+            ..Table::default()
+        }
+    }
+
+    #[test]
+    fn the_first_unpaused_configure_primes_once_and_a_pause_does_not_prime_again() {
+        let calls = Arc::new(AtomicU64::new(0));
+        let counted = Arc::clone(&calls);
+        let (mut peer, worker) = start_ready(false, move |_| {
+            numbered_system(counted.fetch_add(1, Ordering::SeqCst) + 1)
+        });
+        peer.send(Body::Configure(v1::Configure {
+            paused: true,
+            ..configure(FAST)
+        }));
+        let paused = peer.sample();
+        assert!(paused.system.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        peer.ack(paused.seq);
+
+        // Scan 1 is the priming one and is dropped: the first sample carries scan 2
+        peer.send(Body::Configure(configure(FAST)));
+        let first = loop {
+            let sample = peer.sample();
+            if sample.system.is_some() {
+                break sample;
+            }
+            peer.ack(sample.seq);
+        };
+        assert_eq!(first.system.map(|system| system.uptime_ms), Some(2));
+
+        // The sample stays unacknowledged, so no scan runs while the pause comes and goes
+        peer.send(Body::Configure(v1::Configure {
+            paused: true,
+            ..configure(FAST)
+        }));
+        peer.send(Body::Configure(configure(FAST)));
+        peer.ack(first.seq);
+        let next = peer.sample();
+        assert_eq!(next.system.map(|system| system.uptime_ms), Some(3));
         end_clean(peer, worker);
     }
 

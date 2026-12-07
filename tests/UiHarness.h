@@ -23,6 +23,7 @@
 #include <QtTest/QtTest>
 
 #include "core/HostLauncher.h"
+#include "core/SystemTotals.h"
 
 #include <algorithm>
 #include <cmath>
@@ -151,6 +152,8 @@ struct Ui {
         // One call: a second one would replace the first map
         QVariantMap properties = extra;
         properties.insert(QStringLiteral("helper"), QVariant::fromValue(launcher));
+        idleTotals = std::make_unique<SystemTotals>(launcher);
+        properties.insert(QStringLiteral("totals"), QVariant::fromValue(idleTotals.get()));
         engine.setInitialProperties(properties);
         KLocalization::setupLocalizedContext(&engine);
         engine.loadFromModule(QStringLiteral("org.kde.kensa"), QStringLiteral("Main"));
@@ -306,6 +309,7 @@ struct Ui {
 
     // Outlives the engine, which uses it until it is gone
     std::unique_ptr<HostLauncher> idleLauncher;
+    std::unique_ptr<SystemTotals> idleTotals;
     QQmlApplicationEngine engine;
     QQuickWindow *window = nullptr;
 };
