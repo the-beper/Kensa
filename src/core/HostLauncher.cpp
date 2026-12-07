@@ -81,6 +81,11 @@ uint HostLauncher::hostPid() const
     return m_current ? m_current->hostPid() : 0;
 }
 
+HelperClient *HostLauncher::client() const
+{
+    return m_current ? m_current->client() : nullptr;
+}
+
 void HostLauncher::start()
 {
     if (m_state != State::Idle)

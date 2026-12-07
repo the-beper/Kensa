@@ -14,6 +14,7 @@
 
 #include "kensa.qpb.h"
 
+class HelperClient;
 class HelperRun;
 
 namespace kensa {
@@ -97,6 +98,8 @@ class HostLauncher : public QObject {
     const kensa::SampleStore &store() const;
     // The host PID of the helper started through HostCommand, 0 when there is none
     uint hostPid() const;
+    // The link to the running helper, for callers that send requests; null between helpers, and it is replaced when the helper is
+    HelperClient *client() const;
 
   Q_SIGNALS:
     void statusChanged();

@@ -1,0 +1,61 @@
+Name:	irqbalance
+Umask:	0022
+State:	S (sleeping)
+Tgid:	850
+Ngid:	0
+Pid:	850
+PPid:	1
+TracerPid:	0
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+FDSize:	256
+Groups:	 
+NStgid:	850
+NSpid:	850
+NSpgid:	850
+NSsid:	850
+Kthread:	0
+VmPeak:	  146112 kB
+VmSize:	   80576 kB
+VmLck:	       0 kB
+VmPin:	       0 kB
+VmHWM:	    4088 kB
+VmRSS:	    3824 kB
+RssAnon:	     168 kB
+RssFile:	    3656 kB
+RssShmem:	       0 kB
+VmData:	    8688 kB
+VmStk:	     132 kB
+VmExe:	      48 kB
+VmLib:	    4052 kB
+VmPTE:	      64 kB
+VmSwap:	     216 kB
+HugetlbPages:	       0 kB
+CoreDumping:	0
+THP_enabled:	1
+untag_mask:	0xffffffffffffffff
+Threads:	2
+SigQ:	0/127649
+SigPnd:	0000000000000000
+ShdPnd:	0000000000000000
+SigBlk:	0000000000000000
+SigIgn:	0000000000001000
+SigCgt:	0000000100004a03
+CapInh:	0000000000000000
+CapPrm:	0000000000000000
+CapEff:	0000000000000000
+CapBnd:	0000000000000000
+CapAmb:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	26
+Speculation_Store_Bypass:	thread vulnerable
+SpeculationIndirectBranch:	conditional enabled
+Cpus_allowed:	ffff
+Cpus_allowed_list:	0-15
+Mems_allowed:	1
+Mems_allowed_list:	0
+voluntary_ctxt_switches:	1465
+nonvoluntary_ctxt_switches:	232
+x86_Thread_features:	
+x86_Thread_features_locked:	

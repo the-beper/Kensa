@@ -15,8 +15,12 @@ mod timing;
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 use std::process::ExitCode;
+
+use kensa_helper::capture::{self, Params, Stopped};
 
 const EXIT_OK: u8 = 0;
 const EXIT_FAILURE: u8 = 1;
@@ -31,6 +35,7 @@ Usage: kensa-helper --version
        kensa-helper self-test
        kensa-helper serve [--fd=N] [--host-path=PATH] [--root=DIR] [--sandboxed]
        kensa-helper act term|kill PID START_TIME
+       kensa-helper capture [--root=DIR]
 
 Host helper of the Kensa task manager, started by the app.
 
@@ -40,6 +45,9 @@ Host helper of the Kensa task manager, started by the app.
               with --root, read /proc under DIR instead of /, for tests and recorded hosts
   act         send SIGTERM or SIGKILL to the process with this PID and start time (field 22
               of /proc/PID/stat); run by pkexec, it answers `ok` or `error <Name>` on stdout
+  capture     write to stdout, which must not be a terminal, a redacted tar archive of /proc
+              files (system counters and per-process data), for bug reports and test fixtures;
+              with --root, read them under DIR instead of /
 ";
 
 // Only a build with the `spikes` feature has these two
@@ -60,6 +68,7 @@ enum Command {
     SpikeTransientUnit,
     Serve(serve::Args),
     Act(act::Args),
+    Capture(Option<PathBuf>),
     Usage,
 }
 
@@ -73,6 +82,7 @@ fn main() -> ExitCode {
         Command::SpikeTransientUnit => spike(bus::spike_transient_unit()),
         Command::Serve(args) => serve::run(args),
         Command::Act(args) => act::run(args),
+        Command::Capture(root) => capture_to_stdout(root),
         Command::Usage => usage(),
     };
     ExitCode::from(code)
@@ -95,11 +105,56 @@ where
         (Some("self-test"), []) => Command::SelfTest,
         (Some("serve"), rest) => serve::parse(rest).map_or(Command::Usage, Command::Serve),
         (Some("act"), rest) => act::parse(rest).map_or(Command::Usage, Command::Act),
+        (Some("capture"), rest) => parse_capture(rest).map_or(Command::Usage, Command::Capture),
         #[cfg(feature = "spikes")]
         (Some("spike-units"), []) => Command::SpikeUnits,
         #[cfg(feature = "spikes")]
         (Some("spike-transient-unit"), []) => Command::SpikeTransientUnit,
         _ => Command::Usage,
+    }
+}
+
+/// Parses `capture [--root=ABSOLUTE PATH]`: the root, if given
+fn parse_capture(args: &[OsString]) -> Option<Option<PathBuf>> {
+    match args {
+        [] => Some(None),
+        [option] => {
+            let path = option.as_bytes().strip_prefix(b"--root=")?;
+            serve::parse_absolute_path(path).map(Some)
+        }
+        _ => None,
+    }
+}
+
+fn fail(message: &str) -> u8 {
+    let _ = writeln!(io::stderr(), "kensa-helper: {message}");
+    EXIT_FAILURE
+}
+
+fn capture_to_stdout(root: Option<PathBuf>) -> u8 {
+    let mut stdout = io::stdout().lock();
+    if stdout.is_terminal() {
+        let _ = writeln!(
+            io::stderr(),
+            "kensa-helper: capture writes an archive to stdout: redirect it to a file"
+        );
+        return EXIT_USAGE;
+    }
+    let root = root.unwrap_or_else(|| PathBuf::from("/"));
+    let mut write_error = None;
+    let result = capture::capture(&root, Params::new(sys::effective_uid()), |chunk| {
+        stdout.write_all(chunk).map_err(|error| {
+            write_error = Some(error);
+            Stopped
+        })
+    });
+    match (result, write_error) {
+        (_, Some(error)) => fail(&format!("cannot write the archive: {error}")),
+        (Err(error), None) => fail(&error.to_string()),
+        (Ok(_), None) => match stdout.flush() {
+            Ok(()) => EXIT_OK,
+            Err(error) => fail(&format!("cannot write the archive: {error}")),
+        },
     }
 }
 
@@ -234,6 +289,27 @@ mod tests {
             parse_args(["act", "term", "5", "6"]),
             Command::Act(_)
         ));
+    }
+
+    #[test]
+    fn capture_takes_an_absolute_root_or_nothing() {
+        assert_eq!(parse_args(["capture"]), Command::Capture(None));
+        assert_eq!(
+            parse_args(["capture", "--root=/tmp/host"]),
+            Command::Capture(Some(PathBuf::from("/tmp/host")))
+        );
+        let cases: [&[&str]; 7] = [
+            &["capture", "--root=relative"],
+            &["capture", "--root="],
+            &["capture", "/tmp/host"],
+            &["capture", "--fd=3"],
+            &["capture", "--root=/a", "--root=/b"],
+            &["capture", "--root=/a", "--sandboxed"],
+            &["capture", ""],
+        ];
+        for args in cases {
+            assert_eq!(parse_args(args), Command::Usage, "{args:?}");
+        }
     }
 
     #[test]

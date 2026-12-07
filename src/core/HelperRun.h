@@ -44,6 +44,8 @@ class HelperRun : public QObject {
     const kensa::SampleStore &store() const { return m_store; }
     // The host PID of the helper started through HostCommand, 0 when there is none
     uint hostPid() const { return m_pid; }
+    // The link to the helper, null until its Hello is accepted and after the run ended; for callers that send requests
+    HelperClient *client() const { return m_hello ? m_client : nullptr; }
 
   Q_SIGNALS:
     // The Hello was accepted and the helper is configured

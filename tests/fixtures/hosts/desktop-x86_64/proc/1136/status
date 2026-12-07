@@ -1,0 +1,61 @@
+Name:	gssproxy
+Umask:	0177
+State:	S (sleeping)
+Tgid:	1136
+Ngid:	0
+Pid:	1136
+PPid:	1
+TracerPid:	0
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+FDSize:	512
+Groups:	 
+NStgid:	1136
+NSpid:	1136
+NSpgid:	1136
+NSsid:	1136
+Kthread:	0
+VmPeak:	  283108 kB
+VmSize:	  283108 kB
+VmLck:	       0 kB
+VmPin:	       0 kB
+VmHWM:	    7904 kB
+VmRSS:	    6752 kB
+RssAnon:	     208 kB
+RssFile:	    6544 kB
+RssShmem:	       0 kB
+VmData:	   41464 kB
+VmStk:	     132 kB
+VmExe:	      88 kB
+VmLib:	    8764 kB
+VmPTE:	     116 kB
+VmSwap:	     876 kB
+HugetlbPages:	       0 kB
+CoreDumping:	0
+THP_enabled:	1
+untag_mask:	0xffffffffffffffff
+Threads:	6
+SigQ:	1/127649
+SigPnd:	0000000000000000
+ShdPnd:	0000000000000000
+SigBlk:	0000000000000000
+SigIgn:	0000000000000000
+SigCgt:	0000000100015007
+CapInh:	0000000000000000
+CapPrm:	000001f3fdffffff
+CapEff:	000001f3fdffffff
+CapBnd:	000001f3fdffffff
+CapAmb:	0000000000000000
+NoNewPrivs:	0
+Seccomp:	2
+Seccomp_filters:	9
+Speculation_Store_Bypass:	thread vulnerable
+SpeculationIndirectBranch:	conditional enabled
+Cpus_allowed:	ffff
+Cpus_allowed_list:	0-15
+Mems_allowed:	1
+Mems_allowed_list:	0
+voluntary_ctxt_switches:	1343
+nonvoluntary_ctxt_switches:	105
+x86_Thread_features:	
+x86_Thread_features_locked:	

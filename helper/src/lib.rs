@@ -3,6 +3,7 @@
 
 //! The protocol of the helper: the messages generated from `protocol/kensa.proto`, the frames that carry them and the builder of samples
 
+pub mod capture;
 pub mod frame;
 pub mod limits;
 pub mod sample;

@@ -412,7 +412,7 @@ message Unit {
 
 message CaptureChunk {
   uint32 request_id = 1;
-  bytes data = 2;                      // at most 1 MiB of an uncompressed ustar archive
+  bytes data = 2;                      // at most 1 MiB of an uncompressed ustar archive, 64 MiB in all
 }
 
 enum Error {
