@@ -191,10 +191,12 @@ class ProtocolTest : public QObject {
         QProtobufSerializer serializer;
         QVERIFY(decoded.deserialize(&serializer, envelope));
         QCOMPARE(decoded.serialize(&serializer), envelope);
-        // the scan lets every sample and hello of the helper through, a reply that has no body, and no other body until the client reads it
+        // the scan lets every sample and hello of the helper through, a reply that has no body or a capture's, a chunk of a capture, and no other body until the client reads it
         QCOMPARE(scan(envelope), name.startsWith(QLatin1String("sample-"))
                                      || name.startsWith(QLatin1String("hello"))
-                                     || name == QLatin1String("reply-busy"));
+                                     || name == QLatin1String("reply-busy")
+                                     || name == QLatin1String("reply-capture")
+                                     || name == QLatin1String("event-capture-chunk"));
     }
 
     void theHelloGoldenCarriesTheLimitsTheAppUses()
@@ -801,13 +803,13 @@ class ProtocolTest : public QObject {
         // the envelope's singular Sample
         QVERIFY(scan(fieldOf(3, QByteArray())));
         QVERIFY(!scan(fieldOf(3, QByteArray()) + fieldOf(3, QByteArray())));
-        // the sample's own scalars need no bound, a hello and a reply are read, and the other bodies are refused whole
+        // the sample's own scalars need no bound, a hello, a reply and an event are read, and the other bodies are refused whole
         QVERIFY(scan(atPath({}, QByteArray("\x08\x01\x08\x02", 4))));
-        for (const quint32 field : {1u, 6u}) {
+        for (const quint32 field : {1u, 6u, 7u}) {
             QVERIFY(scan(fieldOf(field, QByteArray())));
             QVERIFY(!scan(fieldOf(field, QByteArray()) + fieldOf(field, QByteArray())));
         }
-        for (const quint32 field : {2u, 4u, 5u, 7u}) {
+        for (const quint32 field : {2u, 4u, 5u}) {
             QVERIFY(!scan(fieldOf(field, QByteArray())));
         }
         QVERIFY(!scan(fieldOf(4, QByteArray("\x08\x02", 2))));
@@ -834,11 +836,39 @@ class ProtocolTest : public QObject {
         QVERIFY(!hello(fieldOf(6, QByteArray()) + fieldOf(6, QByteArray())));
         QVERIFY(!hello(fieldOf(5, tagOf(1, 1) + QByteArray(8, '\0'))));
 
-        // a reply with an id and an error passes, and none with a body does
-        QVERIFY(scan(fieldOf(6, QByteArray("\x08\x09\x10\x0b", 4))));
-        for (const quint32 field : {3u, 4u, 5u, 6u, 7u}) {
-            QVERIFY(!scan(fieldOf(6, fieldOf(field, QByteArray()))));
+        // a reply with an id and an error passes, and so does one with the CaptureDone of a capture; no other body does
+        const auto reply = [](const QByteArray &content) { return scan(fieldOf(6, content)); };
+        QVERIFY(reply(QByteArray("\x08\x09\x10\x0b", 4)));
+        QVERIFY(reply(fieldOf(6, QByteArray("\x08\x80\x80\x04", 4))));
+        QVERIFY(reply(fieldOf(6, QByteArray())));
+        for (const quint32 field : {3u, 4u, 5u, 7u}) {
+            QVERIFY(!reply(fieldOf(field, QByteArray())));
         }
+        // the CaptureDone comes once, and its count is a varint
+        QVERIFY(!reply(fieldOf(6, QByteArray()) + fieldOf(6, QByteArray())));
+        QVERIFY(!reply(fieldOf(6, fieldOf(1, QByteArray("\x01", 1)))));
+        QVERIFY(!reply(fieldOf(6, tagOf(1, 1) + QByteArray(8, '\0'))));
+    }
+
+    void anEventHoldsOnlyACaptureChunkWithinItsBound()
+    {
+        const auto event = [](const QByteArray &content) { return scan(fieldOf(7, content)); };
+        const auto chunk = [](const QByteArray &data) {
+            return fieldOf(2, QByteArray("\x08\x06", 2) + fieldOf(2, data));
+        };
+        const int most = 1024 * 1024;
+        QVERIFY(event(chunk(QByteArray(most, 'x'))));
+        QVERIFY(event(chunk(QByteArray())));
+        QVERIFY(!event(chunk(QByteArray(most + 1, 'x'))));
+        // data split over several occurrences counts together
+        const QByteArray half = fieldOf(2, QByteArray(600 * 1024, 'x'));
+        QVERIFY(event(fieldOf(2, half)));
+        QVERIFY(!event(fieldOf(2, half + half)));
+        // the chunk comes once, its request id is a varint, and the units delta is not read yet
+        QVERIFY(!event(chunk(QByteArray()) + chunk(QByteArray())));
+        QVERIFY(!event(fieldOf(2, fieldOf(1, QByteArray("\x06", 1)))));
+        QVERIFY(!event(fieldOf(1, QByteArray())));
+        QVERIFY(!scan(fieldOf(7, chunk(QByteArray())) + fieldOf(7, chunk(QByteArray()))));
     }
 
     void theWireScanRefusesWhatQtProtobufWouldReadDifferently()

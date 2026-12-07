@@ -1,0 +1,61 @@
+Name:	proc96
+Umask:	0022
+State:	S (sleeping)
+Tgid:	83386
+Ngid:	0
+Pid:	83386
+PPid:	1204
+TracerPid:	0
+Uid:	1000	1000	1000	1000
+Gid:	1000	1000	1000	1000
+FDSize:	256
+Groups:	10 966 975 1000 
+NStgid:	83386
+NSpid:	83386
+NSpgid:	83386
+NSsid:	83386
+Kthread:	0
+VmPeak:	  691040 kB
+VmSize:	  625584 kB
+VmLck:	       0 kB
+VmPin:	       0 kB
+VmHWM:	   53476 kB
+VmRSS:	   53416 kB
+RssAnon:	    7484 kB
+RssFile:	   45932 kB
+RssShmem:	       0 kB
+VmData:	   31468 kB
+VmStk:	     132 kB
+VmExe:	      64 kB
+VmLib:	   69936 kB
+VmPTE:	     344 kB
+VmSwap:	       0 kB
+HugetlbPages:	       0 kB
+CoreDumping:	0
+THP_enabled:	1
+untag_mask:	0xffffffffffffffff
+Threads:	4
+SigQ:	3/127649
+SigPnd:	0000000000000000
+ShdPnd:	0000000000000000
+SigBlk:	0000000000000000
+SigIgn:	0000000000001000
+SigCgt:	0000000100000000
+CapInh:	0000000800000000
+CapPrm:	0000000000000000
+CapEff:	0000000000000000
+CapBnd:	000001ffffffffff
+CapAmb:	0000000000000000
+NoNewPrivs:	0
+Seccomp:	0
+Seccomp_filters:	0
+Speculation_Store_Bypass:	thread vulnerable
+SpeculationIndirectBranch:	conditional enabled
+Cpus_allowed:	ffff
+Cpus_allowed_list:	0-15
+Mems_allowed:	1
+Mems_allowed_list:	0
+voluntary_ctxt_switches:	39
+nonvoluntary_ctxt_switches:	16
+x86_Thread_features:	
+x86_Thread_features_locked:	

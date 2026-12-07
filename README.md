@@ -29,7 +29,7 @@ Kensa is a Flatpak. The sandbox hides the host's processes, so a small helper wr
 
 ## Status
 
-Early development. The repository holds the window with a placeholder page that shows the state of the helper and the processor and memory totals, the start of the helper on the host (or in the sandbox when the grant is missing), the helper's `serve` and `act` modes with a self-test, the build, the checks and the Flatpak packaging. CI builds and tests the Flatpak for x86_64 and aarch64. There is nothing to install yet; [TODO.md](TODO.md) lists what is planned.
+Early development. The repository holds the window with a placeholder page that shows the state of the helper and the processor and memory totals, the start of the helper on the host (or in the sandbox when the grant is missing), the helper's `serve`, `capture` and `act` modes with a self-test, the build, the checks and the Flatpak packaging. CI builds and tests the Flatpak for x86_64 and aarch64. There is nothing to install yet; [TODO.md](TODO.md) lists what is planned.
 
 ## Documentation
 

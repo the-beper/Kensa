@@ -1,0 +1,7 @@
+rchar: 292422
+wchar: 25472
+syscr: 2477
+syscw: 2508
+read_bytes: 581632
+write_bytes: 16384
+cancelled_write_bytes: 0

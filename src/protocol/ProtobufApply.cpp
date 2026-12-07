@@ -169,13 +169,28 @@ constexpr FieldLimit helloRows[] = {
 };
 constexpr Message helloMessage = message(10, helloRows);
 
-// No request is served yet, so a reply has an id and an error and no body
+// A reply has an id and an error and, for a capture, its CaptureDone; every other body is refused until a request needs it
+constexpr Message captureDoneMessage = leaf(1);
 constexpr FieldLimit replyRows[] = {
-    {3, Kind::Reject}, {4, Kind::Reject}, {5, Kind::Reject}, {6, Kind::Reject}, {7, Kind::Reject},
+    {3, Kind::Reject}, {4, Kind::Reject},
+    {5, Kind::Reject}, {6, Kind::Nested, 0, &captureDoneMessage},
+    {7, Kind::Reject},
 };
 constexpr Message replyMessage = message(7, replyRows);
 
-// The bodies of the app (Configure, Ack, Request) never come from the helper, and an Event is refused until a request can cause one
+constexpr size_t MaxChunkBytes = 1024 * 1024;
+constexpr FieldLimit captureChunkRows[] = {
+    {2, Kind::Bytes, MaxChunkBytes},
+};
+constexpr Message captureChunkMessage = message(2, captureChunkRows);
+// An Event holds only a capture chunk until a request causes another
+constexpr FieldLimit eventRows[] = {
+    {1, Kind::Reject},
+    {2, Kind::Nested, 0, &captureChunkMessage},
+};
+constexpr Message eventMessage = message(2, eventRows);
+
+// The bodies of the app (Configure, Ack, Request) never come from the helper
 constexpr FieldLimit envelopeRows[] = {
     {1, Kind::Nested, 0, &helloMessage},
     {2, Kind::Reject},
@@ -183,7 +198,7 @@ constexpr FieldLimit envelopeRows[] = {
     {4, Kind::Reject},
     {5, Kind::Reject},
     {6, Kind::Nested, 0, &replyMessage},
-    {7, Kind::Reject},
+    {7, Kind::Nested, 0, &eventMessage},
 };
 constexpr Message envelopeMessage = message(7, envelopeRows);
 

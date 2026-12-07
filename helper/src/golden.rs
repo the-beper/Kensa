@@ -13,6 +13,7 @@ use prost::Message;
 use prost_types::field_descriptor_proto::{Label, Type};
 use prost_types::{DescriptorProto, EnumDescriptorProto, FileDescriptorSet};
 
+use crate::capture::{KEPT_CGROUP_COMPONENTS, is_numbered, is_unit_alias};
 use crate::frame::{MAX_FRAME_FROM_HELPER, encode_frame, read_frame};
 use crate::sample::{
     ColumnSet, Config, Devices, Header, Mode, Process, SampleBuilder, Strings, Table, Text,
@@ -1304,21 +1305,6 @@ fn the_sizes_of_a_thousand_synthetic_processes() {
 
 #[test]
 fn the_recorded_frames_keep_their_redaction() {
-    const KEPT: [&str; 8] = [
-        "-.slice",
-        "system.slice",
-        "user.slice",
-        "app.slice",
-        "session.slice",
-        "background.slice",
-        "init.scope",
-        "machine.slice",
-    ];
-    let numbered = |text: &str, prefix: &str, suffix: &str| {
-        text.strip_prefix(prefix)
-            .and_then(|rest| rest.strip_suffix(suffix))
-            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
-    };
     for name in RECORDED {
         let (_, envelope, _) = read_golden(name);
         let Some(Body::Sample(sample)) = envelope.body else {
@@ -1327,7 +1313,7 @@ fn the_recorded_frames_keep_their_redaction() {
         for (index, user) in sample.users.iter().enumerate() {
             let user_name = String::from_utf8_lossy(&user.name);
             assert!(
-                user_name == "root" || numbered(&user_name, "user", ""),
+                user_name == "root" || is_numbered(&user_name, "user", ""),
                 "{name}: user {index} is not redacted"
             );
         }
@@ -1356,11 +1342,9 @@ fn the_recorded_frames_keep_their_redaction() {
             }
             let cgroup = String::from_utf8_lossy(&p.cgroup).into_owned();
             for component in cgroup.split('/').filter(|c| !c.is_empty()) {
-                let unit = component
-                    .rsplit_once('.')
-                    .is_some_and(|(stem, _)| numbered(stem, "unit-", ""));
                 assert!(
-                    unit || KEPT.contains(&component)
+                    is_unit_alias(component)
+                        || KEPT_CGROUP_COMPONENTS.contains(&component)
                         || component == "user-1000.slice"
                         || component == "user@1000.service",
                     "{name}: a cgroup component of slot {slot}"

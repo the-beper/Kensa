@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `serve`: how the helper starts on the host or in the sandbox, and the frames it speaks on the socket
 //!
-//! Every frame is a 4-byte little-endian length and one `Envelope` (`kensa_helper::frame`). The helper writes `Hello` first, at once. The app then sends `Configure`, and the helper sends a `Sample` on its own timer one interval later and every interval after that, with one sample outstanding at a time: a tick that finds the previous sample unacknowledged sends nothing and counts in `skipped`. A sample carries the header and, unless paused, the `system` part read from `/proc` (under `--root` when given). The first `Configure` that is not paused makes one scan whose result is dropped, so that the counters that rates are taken from exist when the first sample is built; a pause does not prime again, and the first sample after it carries rates over the pause. Every request is answered with `ERROR_UNSUPPORTED`, since no kind is served yet. A violation (a frame over its cap, a body that does not decode, a `Configure` out of bounds, a request id that does not increase) ends the run with one line on stderr and exit code 1; the end of the stream between two frames ends it with 0
+//! Every frame is a 4-byte little-endian length and one `Envelope` (`kensa_helper::frame`). The helper writes `Hello` first, at once. The app then sends `Configure`, and the helper sends a `Sample` on its own timer one interval later and every interval after that, with one sample outstanding at a time: a tick that finds the previous sample unacknowledged sends nothing and counts in `skipped`. A sample carries the header and, unless paused, the `system` part read from `/proc` (under `--root` when given). The first `Configure` that is not paused makes one scan whose result is dropped, so that the counters that rates are taken from exist when the first sample is built; a pause does not prime again, and the first sample after it carries rates over the pause. Every request gets one `Reply`: a request of a kind that is not served yet is answered with `ERROR_UNSUPPORTED`, and one more request of a class than the class allows in flight (`max_actions_in_flight` actions, `max_reads_in_flight` reads, one `Capture`) with `ERROR_BUSY`, both at once. A violation (a frame over its cap, a body that does not decode, a `Configure` out of bounds, a request id that does not increase) ends the run with one line on stderr and exit code 1; the end of the stream between two frames ends it with 0
 //!
-//! Three kinds of thread keep the helper from blocking on its peer. The reader decodes frames, checks them, answers requests and hands `Configure` and `Ack` to the sampler; it blocks when the queue of the writer is full, which is the backpressure on a peer that floods requests. The sampler (the calling thread) owns the timer, the credit and the sample builder. The writer is the only code that writes the socket and drains a queue of 8 frames plus one slot for the sample, so frames never interleave and a slow peer never stops the timer
+//! Three kinds of thread keep the helper from blocking on its peer. The reader decodes frames, checks them, hands requests to the dispatcher and `Configure` and `Ack` to the sampler; it blocks when the queue of the writer is full, which is the backpressure on a peer that floods requests. The sampler (the calling thread) owns the timer, the credit and the sample builder. The writer is the only code that writes the socket and drains a queue of 8 frames plus one slot for the sample, so frames never interleave and a slow peer never stops the timer
+//!
+//! A `Capture` adds a worker and a deadline thread. The worker walks the files of `kensa_helper::capture` over the same root as the system part of the samples (also in the sandboxed mode, where that is the view of the sandbox) and queues each chunk of the archive as an event, then one reply with the total, or `ERROR_TOO_LARGE` past 64 MiB. The deadline thread queues `ERROR_TIMEOUT` after 60 s. The two share one lock per request: the worker holds it while it queues a chunk, and whichever of the two answers first holds it while it queues the reply and marks the request answered, so every event of a request precedes its reply and nothing of that id follows it. A chunk waits for room in the queue with the lock held, which is fine because the writer keeps draining it; a peer that stops reading stops the capture and its deadline reply with it. The slot of the class is given back before the reply is queued, so a request sent on that reply is never busy, except after a `TIMEOUT`: a worker that never returns keeps its slot, and later captures are `BUSY`, which is the design, since a stuck read is a bug to find and not to hide
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, OsStr};
@@ -16,12 +18,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use kensa_helper::SCHEMA_ID;
+use kensa_helper::capture::{self, CaptureError, Params, Stopped};
 use kensa_helper::frame::{
     FrameError, MAX_FRAME_FROM_HELPER, MAX_FRAME_TO_HELPER, encode_frame, read_frame,
 };
@@ -48,6 +52,7 @@ const QUEUE: usize = 8;
 const MAX_COLUMNS: usize = 32;
 const MAX_LOCALE: usize = 64;
 const IDLE: Duration = Duration::from_secs(3600);
+const CAPTURE_DEADLINE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Args {
@@ -110,7 +115,7 @@ fn parse_fd(text: &[u8]) -> Option<RawFd> {
     (fd >= DEFAULT_FD && fd != OWN_FILE_FD).then_some(fd)
 }
 
-fn parse_absolute_path(text: &[u8]) -> Option<PathBuf> {
+pub(crate) fn parse_absolute_path(text: &[u8]) -> Option<PathBuf> {
     let valid = text.first() == Some(&b'/') && text.len() <= MAX_PATH;
     valid.then(|| PathBuf::from(OsStr::from_bytes(text)))
 }
@@ -279,18 +284,241 @@ fn frame_of(body: Body) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("cannot encode a frame: {error}"))
 }
 
-// No kind of request is served yet, and a request the helper cannot serve is not a violation
-fn unsupported(id: u32) -> Body {
-    Body::Reply(v1::Reply {
+fn error_reply(id: u32, error: v1::Error) -> v1::Reply {
+    v1::Reply {
         id,
-        error: v1::Error::Unsupported.into(),
+        error: error.into(),
         ..v1::Reply::default()
-    })
+    }
+}
+
+/// How many requests of one class are in flight
+struct Slots {
+    limit: u32,
+    taken: Arc<AtomicU32>,
+}
+
+impl Slots {
+    fn new(limit: u32) -> Self {
+        Self {
+            limit,
+            taken: Arc::new(AtomicU32::new(0)),
+        }
+    }
+
+    /// A slot of the class, or `None` when it is full
+    fn enter(&self) -> Option<Slot> {
+        self.taken
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
+                (taken < self.limit).then_some(taken + 1)
+            })
+            .ok()
+            .map(|_| Slot(Arc::clone(&self.taken)))
+    }
+}
+
+/// A place of a class, given back when dropped
+struct Slot(Arc<AtomicU32>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// What a `Capture` runs on; the tests inject small bounds and a short deadline
+struct Capturing {
+    root: PathBuf,
+    deadline: Duration,
+    params: Params,
+    /// Slows the worker by this much before each chunk, so that a test has a capture in flight
+    #[cfg(test)]
+    pause: Duration,
+}
+
+impl Capturing {
+    fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            deadline: CAPTURE_DEADLINE,
+            // The helper's own UID comes with the hello, once the session knows it
+            params: Params::new(0),
+            #[cfg(test)]
+            pause: Duration::ZERO,
+        }
+    }
+}
+
+/// What the dispatcher and the worker of one request share: whether its reply is on the queue; its lock orders every event of the request before the reply
+#[derive(Default)]
+struct Pending {
+    answered: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Pending {
+    fn lock(&self) -> MutexGuard<'_, bool> {
+        self.answered.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Queues the reply unless the request is answered already; the slot, if any, is given back first, so that the app can send a request of the class as soon as it reads the reply; the queue may make this wait for room with the lock held, which the writer ends by draining it
+    fn answer(&self, outbox: &Outbox, reply: v1::Reply, slot: Option<Slot>) {
+        let mut answered = self.lock();
+        if *answered {
+            return;
+        }
+        *answered = true;
+        drop(slot);
+        match frame_of(Body::Reply(reply)) {
+            Ok(frame) => {
+                // A closed outbox means the run is over
+                let _ = outbox.push(frame);
+            }
+            Err(reason) => complain(&reason),
+        }
+        self.changed.notify_all();
+    }
+
+    /// Waits for the answer up to `deadline`, then answers `ERROR_TIMEOUT` if there is none; the request keeps its slot, since its worker may still run
+    fn watch(&self, outbox: &Outbox, id: u32, deadline: Duration) {
+        let (answered, _) = self
+            .changed
+            .wait_timeout_while(self.lock(), deadline, |answered| !*answered)
+            .unwrap_or_else(PoisonError::into_inner);
+        let late = !*answered;
+        drop(answered);
+        if late {
+            self.answer(outbox, error_reply(id, v1::Error::Timeout), None);
+        }
+    }
+}
+
+/// Counts the requests in flight per class and starts those that are served
+struct Dispatcher {
+    outbox: Arc<Outbox>,
+    capturing: Arc<Capturing>,
+    actions: Slots,
+    reads: Slots,
+    captures: Slots,
+}
+
+impl Dispatcher {
+    fn new(outbox: Arc<Outbox>, capturing: Capturing) -> Self {
+        Self {
+            outbox,
+            capturing: Arc::new(capturing),
+            actions: Slots::new(limits::MAX_ACTIONS_IN_FLIGHT),
+            reads: Slots::new(limits::MAX_READS_IN_FLIGHT),
+            captures: Slots::new(1),
+        }
+    }
+
+    /// Queues an error reply to the request; false once the outbox is closed
+    fn refuse(&self, id: u32, error: v1::Error) -> Result<bool, String> {
+        let frame = frame_of(Body::Reply(error_reply(id, error)))?;
+        Ok(self.outbox.push(frame))
+    }
+
+    /// Takes a request: a refusal is queued from here and a served kind runs on a thread of its own; false once the outbox is closed
+    fn dispatch(&self, request: v1::Request) -> Result<bool, String> {
+        use v1::request::Body as Kind;
+        let id = request.id;
+        let class = match &request.body {
+            Some(Kind::SignalProcesses(_) | Kind::UnitAction(_)) => &self.actions,
+            Some(Kind::ListMounts(_) | Kind::LookupUser(_) | Kind::GetIcon(_)) => &self.reads,
+            Some(Kind::Capture(_)) => &self.captures,
+            // A watch is one per bus rather than one of a class, and is not served yet
+            Some(Kind::WatchUnits(_)) | None => {
+                return self.refuse(id, v1::Error::Unsupported);
+            }
+        };
+        let Some(slot) = class.enter() else {
+            return self.refuse(id, v1::Error::Busy);
+        };
+        match request.body {
+            Some(Kind::Capture(_)) => self.start_capture(id, slot),
+            // A served kind keeps its slot until its reply is queued; the kinds that are not built yet give it back at once
+            _ => {
+                drop(slot);
+                self.refuse(id, v1::Error::Unsupported)
+            }
+        }
+    }
+
+    fn start_capture(&self, id: u32, slot: Slot) -> Result<bool, String> {
+        let pending = Arc::new(Pending::default());
+        let deadline = thread::Builder::new()
+            .name(String::from("deadline"))
+            .spawn({
+                let (pending, outbox) = (Arc::clone(&pending), Arc::clone(&self.outbox));
+                let limit = self.capturing.deadline;
+                move || pending.watch(&outbox, id, limit)
+            });
+        if let Err(error) = deadline {
+            complain(&thread_error(error));
+            drop(slot);
+            return self.refuse(id, v1::Error::Failed);
+        }
+        let worker = thread::Builder::new().name(String::from("capture")).spawn({
+            let (pending, outbox) = (Arc::clone(&pending), Arc::clone(&self.outbox));
+            let capturing = Arc::clone(&self.capturing);
+            move || run_capture(id, slot, &capturing, &pending, &outbox)
+        });
+        if let Err(error) = worker {
+            complain(&thread_error(error));
+            // The slot went with the closure of the failed spawn
+            pending.answer(&self.outbox, error_reply(id, v1::Error::Failed), None);
+        }
+        Ok(true)
+    }
+}
+
+/// The capture worker: queues each chunk under the lock of the request unless the request is answered, then answers
+fn run_capture(id: u32, slot: Slot, capturing: &Capturing, pending: &Pending, outbox: &Outbox) {
+    let sink = |chunk: &[u8]| {
+        #[cfg(test)]
+        thread::sleep(capturing.pause);
+        let answered = pending.lock();
+        if *answered {
+            return Err(Stopped);
+        }
+        let event = v1::Event {
+            body: Some(v1::event::Body::CaptureChunk(v1::CaptureChunk {
+                request_id: id,
+                data: chunk.to_vec(),
+            })),
+        };
+        let frame = frame_of(Body::Event(event)).map_err(|reason| {
+            complain(&reason);
+            Stopped
+        })?;
+        // The lock stays held while the frame waits for room in the queue, which is acceptable because the writer keeps draining it; the deadline's reply waits for the lock and so follows the chunk
+        if outbox.push(frame) {
+            Ok(())
+        } else {
+            Err(Stopped)
+        }
+    };
+    let reply = match capture::capture(&capturing.root, capturing.params, sink) {
+        Ok(total_bytes) => v1::Reply {
+            id,
+            body: Some(v1::reply::Body::Capture(v1::CaptureDone { total_bytes })),
+            ..v1::Reply::default()
+        },
+        Err(CaptureError::TooLarge) => error_reply(id, v1::Error::TooLarge),
+        // The request is answered already, or the outbox is closed and the reply goes nowhere
+        Err(CaptureError::Stopped) => error_reply(id, v1::Error::Failed),
+        Err(CaptureError::Io(reason)) => {
+            complain(&format!("capture: {reason}"));
+            error_reply(id, v1::Error::Failed)
+        }
+    };
+    pending.answer(outbox, reply, Some(slot));
 }
 
 fn read_frames(
     mut stream: UnixStream,
-    outbox: &Outbox,
+    dispatcher: &Dispatcher,
     input: &SyncSender<Input>,
 ) -> Result<(), String> {
     let mut last_id = 0_u32;
@@ -322,7 +550,7 @@ fn read_frames(
                     ));
                 }
                 last_id = request.id;
-                if !outbox.push(frame_of(unsupported(request.id))?) {
+                if !dispatcher.dispatch(request)? {
                     return Ok(());
                 }
             }
@@ -357,11 +585,13 @@ fn session(
     stream: UnixStream,
     hello: v1::Hello,
     scan: impl FnMut(Mode) -> Table,
+    mut capturing: Capturing,
 ) -> Result<(), String> {
     let (sandboxed, own_uid) = hello
         .capabilities
         .as_ref()
         .map_or((false, 0), |caps| (caps.sandboxed, caps.euid));
+    capturing.params.own_uid = own_uid;
     let first = encode_frame(
         &v1::Envelope {
             body: Some(Body::Hello(hello)),
@@ -388,9 +618,9 @@ fn session(
     thread::Builder::new()
         .name(String::from("reader"))
         .spawn({
-            let (outbox, input) = (Arc::clone(&outbox), input);
+            let dispatcher = Dispatcher::new(Arc::clone(&outbox), capturing);
             move || {
-                let end = read_frames(stream, &outbox, &input);
+                let end = read_frames(stream, &dispatcher, &input);
                 let _ = input.send(Input::Ended(end));
             }
         })
@@ -512,12 +742,13 @@ pub fn run(args: Args) -> u8 {
         host_path_check: host_path_status(args.host_path.as_deref(), Path::new("/proc/self/exe"))
             .into(),
     };
-    let mut system = SystemSampler::new(args.root.unwrap_or_else(|| PathBuf::from("/")));
+    let root = args.root.unwrap_or_else(|| PathBuf::from("/"));
+    let mut system = SystemSampler::new(root.clone());
     let scan = move |_: Mode| Table {
         system: Some(system.sample()),
         ..Table::default()
     };
-    match session(stream, hello, scan) {
+    match session(stream, hello, scan, Capturing::new(root)) {
         Ok(()) => crate::EXIT_OK,
         Err(reason) => {
             complain(&reason);
@@ -687,6 +918,17 @@ mod tests {
             }
         }
 
+        /// The next frame of a session that has no `Configure`: a chunk of a capture or a reply
+        fn seen(&mut self) -> Seen {
+            match self.recv() {
+                Body::Event(v1::Event {
+                    body: Some(v1::event::Body::CaptureChunk(chunk)),
+                }) => Seen::Chunk(chunk),
+                Body::Reply(reply) => Seen::Reply(reply),
+                other => panic!("neither a chunk nor a reply: {other:?}"),
+            }
+        }
+
         fn ack(&mut self, seq: u64) {
             self.send(Body::Ack(v1::Ack { seq }));
         }
@@ -704,12 +946,25 @@ mod tests {
         }
     }
 
+    enum Seen {
+        Chunk(v1::CaptureChunk),
+        Reply(v1::Reply),
+    }
+
     type Worker = thread::JoinHandle<Result<(), String>>;
 
     fn start(hello: v1::Hello, scan: impl FnMut(Mode) -> Table + Send + 'static) -> (Peer, Worker) {
+        start_with(hello, scan, Capturing::new(PathBuf::from("/nonexistent")))
+    }
+
+    fn start_with(
+        hello: v1::Hello,
+        scan: impl FnMut(Mode) -> Table + Send + 'static,
+        capturing: Capturing,
+    ) -> (Peer, Worker) {
         let (mine, theirs) = UnixStream::pair().unwrap();
         mine.set_read_timeout(Some(WAIT)).unwrap();
-        let worker = thread::spawn(move || session(theirs, hello, scan));
+        let worker = thread::spawn(move || session(theirs, hello, scan, capturing));
         (Peer { stream: mine }, worker)
     }
 
@@ -719,6 +974,12 @@ mod tests {
         scan: impl FnMut(Mode) -> Table + Send + 'static,
     ) -> (Peer, Worker) {
         let (mut peer, worker) = start(test_hello(sandboxed), scan);
+        assert!(matches!(peer.recv(), Body::Hello(_)));
+        (peer, worker)
+    }
+
+    fn start_capturing(sandboxed: bool, capturing: Capturing) -> (Peer, Worker) {
+        let (mut peer, worker) = start_with(test_hello(sandboxed), no_scan, capturing);
         assert!(matches!(peer.recv(), Body::Hello(_)));
         (peer, worker)
     }
@@ -820,6 +1081,7 @@ mod tests {
         assert!(worker.join().unwrap().is_err());
     }
 
+    /// The kinds that are not served yet
     fn every_request() -> Vec<v1::request::Body> {
         use v1::request::Body as R;
         vec![
@@ -828,12 +1090,11 @@ mod tests {
             R::UnitAction(v1::UnitAction::default()),
             R::ListMounts(v1::ListMounts::default()),
             R::LookupUser(v1::LookupUser { uid: 1000 }),
-            R::Capture(v1::Capture::default()),
             R::GetIcon(v1::GetIcon { app_slot: 1 }),
         ]
     }
 
-    /// Sends every kind of request, one without a body and some envelopes that the helper ignores, and checks that each request is answered with `UNSUPPORTED` and nothing else
+    /// Sends every kind of request that is not served, one without a body and some envelopes that the helper ignores, and checks that each request is answered with `UNSUPPORTED` and nothing else
     fn assert_requests_are_unsupported(peer: &mut Peer) {
         let mut id = 0;
         let bodies = every_request()
@@ -873,6 +1134,221 @@ mod tests {
         peer.send(Body::Configure(configure(FAST)));
         assert_eq!(peer.sample().seq, 1);
         end_clean(peer, worker);
+    }
+
+    /// A root of a few small files, which makes an archive of 17 chunks of 512 bytes
+    fn capture_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kensa-serve-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("proc")).unwrap();
+        fs::write(dir.join("proc/stat"), "cpu  1 2 3 4\n".repeat(60)).unwrap();
+        fs::write(dir.join("proc/meminfo"), "MemTotal: 1 kB\n".repeat(60)).unwrap();
+        for pid in [10, 11, 12] {
+            fs::create_dir_all(dir.join(format!("proc/{pid}"))).unwrap();
+            let status = format!(
+                "Name:\tp\nUid:\t1000\t1000\t1000\t1000\n{}",
+                "Pad:\t1\n".repeat(120)
+            );
+            fs::write(dir.join(format!("proc/{pid}/status")), status).unwrap();
+        }
+        dir
+    }
+
+    fn capturing(root: &Path, pause_ms: u64) -> Capturing {
+        let mut capturing = Capturing::new(root.to_path_buf());
+        capturing.params.chunk = 512;
+        capturing.pause = Duration::from_millis(pause_ms);
+        capturing
+    }
+
+    fn capture_request(id: u32) -> Body {
+        Body::Request(v1::Request {
+            id,
+            body: Some(v1::request::Body::Capture(v1::Capture::default())),
+        })
+    }
+
+    /// The chunks of one capture, joined, and its reply
+    fn whole_capture(peer: &mut Peer, id: u32) -> (Vec<u8>, v1::Reply) {
+        let mut data = Vec::new();
+        loop {
+            match peer.seen() {
+                Seen::Chunk(chunk) => {
+                    assert_eq!(chunk.request_id, id);
+                    assert!(!chunk.data.is_empty() && chunk.data.len() <= 512);
+                    data.extend_from_slice(&chunk.data);
+                }
+                Seen::Reply(reply) => return (data, reply),
+            }
+        }
+    }
+
+    #[test]
+    fn a_capture_sends_its_chunks_then_its_reply() {
+        let root = capture_root("chunks");
+        let (mut peer, worker) = start_capturing(false, capturing(&root, 0));
+        let mut archives = Vec::new();
+        // The second one is sent on the reply to the first, and is not busy
+        for id in [7, 8] {
+            peer.send(capture_request(id));
+            let (data, reply) = whole_capture(&mut peer, id);
+            assert_eq!((reply.id, reply.error), (id, v1::Error::None as i32));
+            let Some(v1::reply::Body::Capture(done)) = reply.body else {
+                panic!("not a capture reply: {reply:?}");
+            };
+            assert_eq!(done.total_bytes, data.len() as u64);
+            archives.push(data);
+        }
+        assert_eq!(archives[0], archives[1]);
+        let data = &archives[0];
+        assert_eq!(data.len(), 17 * 512);
+        assert!(data.starts_with(b"proc/stat\0"));
+        assert!(data[data.len() - 1024..].iter().all(|&b| b == 0));
+        assert!(data.windows(14).any(|window| window == b"proc/12/status"));
+        assert!(peer.silent_for(Duration::from_millis(200)));
+        end_clean(peer, worker);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_capture_in_the_sandboxed_mode_reads_the_view_of_the_sandbox() {
+        let root = capture_root("sandboxed");
+        let (mut peer, worker) = start_capturing(true, capturing(&root, 0));
+        peer.send(capture_request(1));
+        let (data, reply) = whole_capture(&mut peer, 1);
+        assert_eq!((reply.id, reply.error), (1, v1::Error::None as i32));
+        assert!(data.starts_with(b"proc/stat\0"));
+        // The processes of the sandbox are in the archive, whereas the samples of this mode have none
+        assert!(data.windows(14).any(|window| window == b"proc/10/status"));
+        end_clean(peer, worker);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_capture_over_its_bound_ends_with_too_large_and_a_missing_root_with_failed() {
+        let root = capture_root("large");
+        let mut small = capturing(&root, 0);
+        small.params.max_total = 2048;
+        let (mut peer, worker) = start_capturing(false, small);
+        peer.send(capture_request(1));
+        let (data, reply) = whole_capture(&mut peer, 1);
+        assert_eq!((reply.id, reply.error), (1, v1::Error::TooLarge as i32));
+        assert_eq!(reply.body, None);
+        assert!(data.len() <= 2048);
+        end_clean(peer, worker);
+        fs::remove_dir_all(&root).unwrap();
+
+        let (mut peer, worker) = start_ready(false, no_scan);
+        peer.send(capture_request(1));
+        let reply = peer.reply();
+        assert_eq!((reply.id, reply.error), (1, v1::Error::Failed as i32));
+        end_clean(peer, worker);
+    }
+
+    #[test]
+    fn no_chunk_follows_the_capture_reply() {
+        let root = capture_root("deadline");
+        // 17 chunks at 40 ms each, against a deadline of 150 ms
+        let mut slow = capturing(&root, 40);
+        slow.deadline = Duration::from_millis(150);
+        let (mut peer, worker) = start_capturing(false, slow);
+        peer.send(capture_request(1));
+        let (data, reply) = whole_capture(&mut peer, 1);
+        assert_eq!((reply.id, reply.error), (1, v1::Error::Timeout as i32));
+        assert_eq!(reply.body, None);
+        assert!(data.len() < 17 * 512);
+        // The worker is still walking when the reply goes out, and stops at its next chunk
+        assert!(peer.silent_for(Duration::from_millis(400)));
+        end_clean(peer, worker);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_second_capture_is_busy() {
+        let root = capture_root("busy");
+        // A pause per chunk long enough that the second request is read while the first runs, even on a loaded machine
+        let (mut peer, worker) = start_capturing(false, capturing(&root, 60));
+        peer.send(capture_request(1));
+        peer.send(capture_request(2));
+        let mut replies = Vec::new();
+        while replies.len() < 2 {
+            match peer.seen() {
+                Seen::Chunk(chunk) => assert_eq!(chunk.request_id, 1),
+                Seen::Reply(reply) => replies.push(reply),
+            }
+        }
+        // The refusal is at once and the capture goes on to its own reply
+        assert_eq!(
+            (replies[0].id, replies[0].error),
+            (2, v1::Error::Busy as i32)
+        );
+        assert_eq!(
+            (replies[1].id, replies[1].error),
+            (1, v1::Error::None as i32)
+        );
+        peer.send(capture_request(3));
+        let (_, reply) = whole_capture(&mut peer, 3);
+        assert_eq!((reply.id, reply.error), (3, v1::Error::None as i32));
+        end_clean(peer, worker);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_other_kinds_are_still_unsupported() {
+        let root = capture_root("others");
+        let (mut peer, worker) = start_capturing(false, capturing(&root, 10));
+        peer.send(capture_request(1));
+        let mut id = 1;
+        let bodies = every_request()
+            .into_iter()
+            .map(Some)
+            .chain(std::iter::once(None));
+        for body in bodies {
+            id += 1;
+            peer.send(Body::Request(v1::Request { id, body }));
+        }
+        // With a capture in flight, they are not busy: the class of the capture is its own
+        let mut unsupported = Vec::new();
+        let mut captured = false;
+        while !captured || unsupported.len() < 7 {
+            match peer.seen() {
+                Seen::Chunk(_) => {}
+                Seen::Reply(reply) if reply.id == 1 => {
+                    assert_eq!(reply.error, v1::Error::None as i32);
+                    captured = true;
+                }
+                Seen::Reply(reply) => {
+                    assert_eq!(reply.error, v1::Error::Unsupported as i32, "{reply:?}");
+                    unsupported.push(reply.id);
+                }
+            }
+        }
+        assert_eq!(unsupported, (2..=id).collect::<Vec<_>>());
+        end_clean(peer, worker);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_request_past_its_class_limit_is_busy() {
+        for limit in [
+            1,
+            limits::MAX_ACTIONS_IN_FLIGHT,
+            limits::MAX_READS_IN_FLIGHT,
+        ] {
+            let slots = Slots::new(limit);
+            let mut held: Vec<Slot> = (0..limit).map(|_| slots.enter().unwrap()).collect();
+            assert!(slots.enter().is_none(), "{limit}");
+            // A slot given back is taken again, once
+            drop(held.pop());
+            let again = slots.enter();
+            assert!(again.is_some());
+            assert!(slots.enter().is_none());
+            drop(again);
+        }
+        let dispatcher = Dispatcher::new(Arc::default(), Capturing::new(PathBuf::from("/")));
+        assert_eq!(dispatcher.actions.limit, limits::MAX_ACTIONS_IN_FLIGHT);
+        assert_eq!(dispatcher.reads.limit, limits::MAX_READS_IN_FLIGHT);
+        assert_eq!(dispatcher.captures.limit, 1);
     }
 
     #[test]

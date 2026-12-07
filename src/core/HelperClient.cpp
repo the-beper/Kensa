@@ -3,6 +3,7 @@
 #include "core/HelperClient.h"
 
 #include <QProtobufSerializer>
+#include <QSaveFile>
 #include <QSet>
 #include <QSocketNotifier>
 #include <QtEndian>
@@ -12,6 +13,7 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <memory>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <utility>
@@ -26,6 +28,8 @@ constexpr qsizetype MaxOutgoing = 1024 * 1024;
 constexpr quint32 DefaultFrameToHelper = 64 * 1024;
 constexpr qsizetype ReadChunk = 64 * 1024;
 constexpr qsizetype PrefixSize = 4;
+// The archive of a capture in all, as the schema bounds it
+constexpr quint64 MaxCaptureBytes = quint64(64) * 1024 * 1024;
 
 QString errnoText()
 {
@@ -87,6 +91,29 @@ class HelperClientWorker : public QObject {
         kensa::v1::Envelope envelope;
         envelope.setRequest(request);
         write(envelope);
+    }
+
+    // Like request(), after the file of the capture is open: a file that cannot be opened fails the capture before anything is sent
+    void capture(const kensa::v1::Request &request, const QString &path)
+    {
+        const quint32 id = request.id_proto();
+        if (m_ended) {
+            Q_EMIT requestFailed(id, HelperClient::RequestError::HelperGone);
+            return;
+        }
+        if (m_captureId != 0) {
+            Q_EMIT requestFailed(id, HelperClient::RequestError::CaptureRunning);
+            return;
+        }
+        // A file beside the target takes the chunks and replaces it only once the capture is whole, so a failed capture leaves the target as it was; unbuffered, so that a write that fails is seen at the chunk that caused it
+        auto file = std::make_unique<QSaveFile>(path);
+        if (!file->open(QIODevice::WriteOnly | QIODevice::Unbuffered)) {
+            Q_EMIT requestFailed(id, HelperClient::RequestError::CannotWrite);
+            return;
+        }
+        m_captureFile = std::move(file);
+        m_captureId = id;
+        this->request(request);
     }
 
     // The end that the app asked for: no signal, and the thread stops
@@ -164,7 +191,7 @@ class HelperClientWorker : public QObject {
         } else if (envelope.hasReply()) {
             takeReply(envelope.reply());
         } else if (envelope.hasEvent()) {
-            end(QStringLiteral("an event, which no request that the app sends can cause"));
+            takeEvent(envelope.event());
         }
         // An envelope with no body that the app knows is ignored
     }
@@ -223,15 +250,108 @@ class HelperClientWorker : public QObject {
         Q_EMIT this->sample(sample);
     }
 
+    // The only event that a request of the app causes is a chunk of the capture in flight
+    void takeEvent(const kensa::v1::Event &event)
+    {
+        if (!afterHello("Event"))
+            return;
+        if (!event.hasCaptureChunk()) {
+            end(QStringLiteral("an event that no request of the app can cause"));
+            return;
+        }
+        const kensa::v1::CaptureChunk chunk = event.captureChunk();
+        if (m_captureId == 0 || chunk.requestId() != m_captureId) {
+            end(QStringLiteral("a capture chunk for id %1, which is not the capture in flight")
+                    .arg(chunk.requestId()));
+            return;
+        }
+        const QByteArray data = chunk.data();
+        if (m_captureBytes + quint64(data.size()) > MaxCaptureBytes) {
+            end(QStringLiteral("a capture above %1 bytes").arg(MaxCaptureBytes));
+            return;
+        }
+        m_captureBytes += quint64(data.size());
+        if (!m_captureDropped && m_captureFile->write(data) != data.size())
+            dropCapture();
+    }
+
     void takeReply(const kensa::v1::Reply &answer)
     {
         if (!afterHello("Reply"))
             return;
-        if (!m_pending.remove(answer.id_proto())) {
-            end(QStringLiteral("a Reply for id %1, which is not pending").arg(answer.id_proto()));
+        const quint32 id = answer.id_proto();
+        if (!m_pending.contains(id)) {
+            end(QStringLiteral("a Reply for id %1, which is not pending").arg(id));
             return;
         }
+        if (id == m_captureId) {
+            takeCaptureReply(answer);
+            return;
+        }
+        // The only body that the client reads is that of a capture
+        if (answer.hasCapture()) {
+            end(QStringLiteral("a Reply for id %1 with a body that its request cannot have")
+                    .arg(id));
+            return;
+        }
+        m_pending.remove(id);
         Q_EMIT reply(answer);
+    }
+
+    // An error comes with no body and a success with its CaptureDone, which counts the bytes that were written
+    void takeCaptureReply(const kensa::v1::Reply &answer)
+    {
+        const quint32 id = answer.id_proto();
+        const bool error = answer.error() != kensa::v1::ErrorGadget::Error::ERROR_NONE;
+        if (error == answer.hasCapture()) {
+            end(QStringLiteral("a Reply for the capture %1 whose body does not match its error")
+                    .arg(id));
+            return;
+        }
+        if (!error && !m_captureDropped && answer.capture().totalBytes() != m_captureBytes) {
+            end(QStringLiteral("a capture of %1 bytes that the helper counted as %2")
+                    .arg(m_captureBytes)
+                    .arg(answer.capture().totalBytes()));
+            return;
+        }
+        m_pending.remove(id);
+        // A dropped capture was reported when its write failed, and its file removed then
+        const bool dropped = m_captureDropped;
+        bool unclosed = false;
+        if (!error && !dropped) {
+            // commit() removes the file beside the target when it cannot replace the target
+            unclosed = !m_captureFile->commit();
+            m_captureFile.reset();
+        }
+        // The file goes before anything is reported
+        if (error || dropped)
+            removeCaptureFile();
+        endCapture();
+        if (unclosed)
+            Q_EMIT requestFailed(id, HelperClient::RequestError::CannotWrite);
+        else if (!dropped)
+            Q_EMIT reply(answer);
+    }
+
+    // The write failed: the file goes, the capture is reported, and its remaining chunks and its reply are taken and not reported
+    void dropCapture()
+    {
+        removeCaptureFile();
+        m_captureDropped = true;
+        Q_EMIT requestFailed(m_captureId, HelperClient::RequestError::CannotWrite);
+    }
+
+    void removeCaptureFile()
+    {
+        if (const std::unique_ptr<QSaveFile> file = std::move(m_captureFile))
+            file->cancelWriting();
+    }
+
+    void endCapture()
+    {
+        m_captureId = 0;
+        m_captureBytes = 0;
+        m_captureDropped = false;
     }
 
     void write(const kensa::v1::Envelope &envelope)
@@ -283,6 +403,11 @@ class HelperClientWorker : public QObject {
             ::close(std::exchange(m_fd, -1));
         m_in.clear();
         m_out.clear();
+        // A capture that the end leaves unfinished leaves no file; one that was reported already is not reported again
+        removeCaptureFile();
+        if (m_captureDropped)
+            m_pending.remove(m_captureId);
+        endCapture();
     }
 
     void end(const QString &reason)
@@ -312,6 +437,11 @@ class HelperClientWorker : public QObject {
     quint64 m_lastSeq = 0;
     bool m_ended = false;
     QSet<quint32> m_pending;
+    // The one capture in flight: its request id (0 when there is none), the bytes taken so far, the file they go to, and whether a failed write dropped it
+    quint32 m_captureId = 0;
+    quint64 m_captureBytes = 0;
+    bool m_captureDropped = false;
+    std::unique_ptr<QSaveFile> m_captureFile;
 };
 
 HelperClient::HelperClient(int descriptor, QObject *parent)
@@ -380,6 +510,19 @@ quint32 HelperClient::request(kensa::v1::Request request)
     if (!m_detached) {
         QMetaObject::invokeMethod(m_worker,
                                   [worker = m_worker, request] { worker->request(request); });
+    }
+    return id;
+}
+
+quint32 HelperClient::capture(const QString &path)
+{
+    const quint32 id = ++m_lastId;
+    kensa::v1::Request request;
+    request.setCapture(kensa::v1::Capture());
+    request.setId_proto(id);
+    if (!m_detached) {
+        QMetaObject::invokeMethod(
+            m_worker, [worker = m_worker, request, path] { worker->capture(request, path); });
     }
     return id;
 }

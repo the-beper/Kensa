@@ -16,7 +16,7 @@ spikes = ["dep:zbus", "dep:zruntime"]
 
 # zbus is the D-Bus client for systemd (system bus and user manager) on its own single-threaded runtime, so no tokio or async-io joins the tree; zruntime is that runtime, named here only for the deadline of a wait (zbus already depends on it, so Cargo.lock gains no crate from it)
 [dependencies]
-# libc declares the system calls of `sys` (pidfd, prctl, close, clock_gettime, sysconf, geteuid) instead of hand-written declarations
+# libc declares the system calls of `sys` (pidfd, prctl, close, clock_gettime, sysconf, geteuid) instead of hand-written declarations, and the open flags of the capture
 libc = "0.2"
 # prost carries the protocol messages; prost-build runs protoc at build time without the formatter
 prost = "0.14"

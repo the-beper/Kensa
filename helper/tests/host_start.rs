@@ -269,6 +269,27 @@ fn first_sample_under_root(sandboxed: bool) {
 }
 
 #[test]
+fn the_recorded_desktop_samples_as_it_was_captured() {
+    let root = format!(
+        "--root={}/../tests/fixtures/hosts/desktop-x86_64",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut helper = Serving::start(&[&root], true);
+    helper.hello();
+    helper.send(Body::Configure(v1::Configure {
+        interval_ms: limits::MIN_INTERVAL_MS,
+        ..v1::Configure::default()
+    }));
+    let system = helper.sample().system.unwrap();
+    assert_eq!(system.memory.unwrap().total_kib, 32_778_816);
+    assert_eq!(system.processes, 518);
+    assert_eq!((system.threads_running, system.threads_total), (3, 2295));
+    assert_eq!(system.file_handles, 20_104);
+    assert_eq!(system.load1_centi, 48);
+    assert!(helper.finish().success());
+}
+
+#[test]
 fn a_frame_over_the_cap_ends_the_helper() {
     let mut helper = Serving::start(&[], true);
     helper.hello();
@@ -386,4 +407,152 @@ fn act_with_a_bad_grammar_is_a_usage_error_with_no_reply() {
         assert_eq!(output.status.code(), Some(2), "{arguments:?}");
         assert!(output.stdout.is_empty());
     }
+}
+
+const MINIMAL_HOST: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../tests/fixtures/hosts/minimal"
+);
+
+// The files of the capture list that the minimal host has: the comm files of its processes are not on the list
+const MINIMAL_MEMBERS: [&str; 5] = [
+    "proc/stat",
+    "proc/meminfo",
+    "proc/loadavg",
+    "proc/uptime",
+    "proc/sys/fs/file-nr",
+];
+
+/// The members of a ustar archive as name and content, after checking that it ends with its two zero blocks
+fn archive_members(archive: &[u8]) -> Vec<(String, Vec<u8>)> {
+    assert_eq!(archive.len() % 512, 0);
+    let mut members = Vec::new();
+    let mut at = 0;
+    loop {
+        let header = &archive[at..at + 512];
+        at += 512;
+        if header.iter().all(|&b| b == 0) {
+            let rest = &archive[at..];
+            assert!(rest.len() == 512 && rest.iter().all(|&b| b == 0));
+            return members;
+        }
+        assert_eq!(&header[257..263], b"ustar\0");
+        let field = |from: usize, to: usize| {
+            let bytes = header[from..to].split(|&b| b == 0).next().unwrap();
+            String::from_utf8(bytes.to_vec()).unwrap()
+        };
+        let size = usize::from_str_radix(field(124, 135).trim(), 8).unwrap();
+        members.push((field(0, 100), archive[at..at + size].to_vec()));
+        at += size.div_ceil(512) * 512;
+    }
+}
+
+fn capture_of_minimal_host() -> Output {
+    Command::new(HELPER)
+        .arg("capture")
+        .arg(format!("--root={MINIMAL_HOST}"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn capture_writes_the_files_of_the_list_that_the_root_has() {
+    let output = capture_of_minimal_host();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+    let members = archive_members(&output.stdout);
+    let names: Vec<&str> = members.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, MINIMAL_MEMBERS);
+    // Nothing on the list is redacted in these files
+    for (name, data) in &members {
+        let original = fs::read(format!("{MINIMAL_HOST}/{name}")).unwrap();
+        assert_eq!(data, &original, "{name}");
+    }
+
+    // A tar that is installed reads the archive too
+    let Ok(mut tar) = Command::new("tar")
+        .args(["-tf", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    else {
+        return;
+    };
+    let mut input = tar.stdin.take().unwrap();
+    let archive = output.stdout.clone();
+    let feeder = std::thread::spawn(move || input.write_all(&archive));
+    let listing = tar.wait_with_output().unwrap();
+    let _ = feeder.join().unwrap();
+    assert!(listing.status.success(), "{:?}", listing.stderr);
+    let listed = String::from_utf8(listing.stdout).unwrap();
+    assert_eq!(listed.lines().collect::<Vec<_>>(), MINIMAL_MEMBERS);
+}
+
+#[test]
+fn capture_fails_with_one_line_and_refuses_a_bad_grammar() {
+    let output = Command::new(HELPER)
+        .args(["capture", "--root=/nonexistent/host"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        message.starts_with("kensa-helper: cannot resolve "),
+        "{message}"
+    );
+    assert_eq!(message.lines().count(), 1);
+
+    for arguments in [
+        &["capture", "--root=relative"][..],
+        &["capture", "--root="],
+        &["capture", "/tmp"],
+        &["capture", "--root=/tmp", "--root=/tmp"],
+    ] {
+        let output = Command::new(HELPER)
+            .args(arguments)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn a_capture_request_over_the_real_binary_sends_the_same_archive() {
+    let cli = capture_of_minimal_host();
+    assert_eq!(cli.status.code(), Some(0));
+
+    let root = format!("--root={MINIMAL_HOST}");
+    let mut helper = Serving::start(&[&root], true);
+    helper.hello();
+    helper.send(Body::Request(v1::Request {
+        id: 1,
+        body: Some(v1::request::Body::Capture(v1::Capture::default())),
+    }));
+    let mut data = Vec::new();
+    let reply = loop {
+        match helper.recv() {
+            Body::Event(v1::Event {
+                body: Some(v1::event::Body::CaptureChunk(chunk)),
+            }) => {
+                assert_eq!(chunk.request_id, 1);
+                assert!(chunk.data.len() <= 1024 * 1024);
+                data.extend_from_slice(&chunk.data);
+            }
+            Body::Reply(reply) => break reply,
+            other => panic!("unexpected frame: {other:?}"),
+        }
+    };
+    assert_eq!((reply.id, reply.error), (1, v1::Error::None as i32));
+    let Some(v1::reply::Body::Capture(done)) = reply.body else {
+        panic!("not a capture reply: {reply:?}");
+    };
+    assert_eq!(done.total_bytes, data.len() as u64);
+    assert_eq!(data, cli.stdout);
+    assert!(helper.finish().success());
 }

@@ -1,0 +1,61 @@
+Name:	switcheroo-cont
+Umask:	0022
+State:	S (sleeping)
+Tgid:	870
+Ngid:	0
+Pid:	870
+PPid:	1
+TracerPid:	0
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+FDSize:	256
+Groups:	 
+NStgid:	870
+NSpid:	870
+NSpgid:	870
+NSsid:	870
+Kthread:	0
+VmPeak:	  598772 kB
+VmSize:	  533340 kB
+VmLck:	       0 kB
+VmPin:	       0 kB
+VmHWM:	    7504 kB
+VmRSS:	    7236 kB
+RssAnon:	     252 kB
+RssFile:	    6984 kB
+RssShmem:	       0 kB
+VmData:	   33856 kB
+VmStk:	     132 kB
+VmExe:	      12 kB
+VmLib:	    6292 kB
+VmPTE:	     124 kB
+VmSwap:	     452 kB
+HugetlbPages:	       0 kB
+CoreDumping:	0
+THP_enabled:	1
+untag_mask:	0xffffffffffffffff
+Threads:	4
+SigQ:	1/127649
+SigPnd:	0000000000000000
+ShdPnd:	0000000000000000
+SigBlk:	0000000000000000
+SigIgn:	0000000000001000
+SigCgt:	0000000100000000
+CapInh:	0000000000000000
+CapPrm:	000001fffffeffff
+CapEff:	000001fffffeffff
+CapBnd:	000001fffffeffff
+CapAmb:	0000000000000000
+NoNewPrivs:	0
+Seccomp:	2
+Seccomp_filters:	8
+Speculation_Store_Bypass:	thread vulnerable
+SpeculationIndirectBranch:	conditional enabled
+Cpus_allowed:	ffff
+Cpus_allowed_list:	0-15
+Mems_allowed:	1
+Mems_allowed_list:	0
+voluntary_ctxt_switches:	94
+nonvoluntary_ctxt_switches:	11
+x86_Thread_features:	
+x86_Thread_features_locked:	

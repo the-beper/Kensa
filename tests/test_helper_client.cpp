@@ -4,18 +4,24 @@
 #include "core/HelperClient.h"
 #include "protocol/Frame.h"
 
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
 #include <QProtobufSerializer>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QtEndian>
 #include <QtProtobuf/qprotobufregistration.h>
 #include <QtTest/QtTest>
 
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <csignal>
 #include <memory>
 #include <utility>
 
@@ -89,6 +95,30 @@ QByteArray replyFrame(quint32 id)
     return frameOf(envelope);
 }
 
+QByteArray chunkFrame(quint32 id, const QByteArray &data)
+{
+    kensa::v1::CaptureChunk chunk;
+    chunk.setRequestId(id);
+    chunk.setData(data);
+    kensa::v1::Event event;
+    event.setCaptureChunk(chunk);
+    kensa::v1::Envelope envelope;
+    envelope.setEvent(event);
+    return frameOf(envelope);
+}
+
+QByteArray captureDoneFrame(quint32 id, quint64 totalBytes)
+{
+    kensa::v1::CaptureDone done;
+    done.setTotalBytes(totalBytes);
+    kensa::v1::Reply reply;
+    reply.setId_proto(id);
+    reply.setCapture(done);
+    kensa::v1::Envelope envelope;
+    envelope.setReply(reply);
+    return frameOf(envelope);
+}
+
 kensa::v1::Request iconRequest(quint32 slot = 1)
 {
     kensa::v1::GetIcon icon;
@@ -96,6 +126,12 @@ kensa::v1::Request iconRequest(quint32 slot = 1)
     kensa::v1::Request request;
     request.setGetIcon(icon);
     return request;
+}
+
+// A failed capture leaves nothing in its folder, not even the file it was written to before it was whole
+bool isEmpty(const QTemporaryDir &dir)
+{
+    return QDir(dir.path()).entryList(QDir::Files | QDir::Hidden).isEmpty();
 }
 
 std::pair<int, int> makePair()
@@ -183,6 +219,53 @@ class Link {
 
     QByteArray pending;
 };
+
+// Writes past the limit fail while the object lives; the signal that would end the process is ignored
+class FileSizeLimit {
+  public:
+    explicit FileSizeLimit(rlim_t bytes)
+    {
+        ::getrlimit(RLIMIT_FSIZE, &m_saved);
+        m_handler = std::signal(SIGXFSZ, SIG_IGN);
+        rlimit limit = m_saved;
+        limit.rlim_cur = bytes;
+        ::setrlimit(RLIMIT_FSIZE, &limit);
+    }
+    ~FileSizeLimit()
+    {
+        ::setrlimit(RLIMIT_FSIZE, &m_saved);
+        std::signal(SIGXFSZ, m_handler);
+    }
+    FileSizeLimit(const FileSizeLimit &) = delete;
+    FileSizeLimit &operator=(const FileSizeLimit &) = delete;
+
+  private:
+    rlimit m_saved{};
+    void (*m_handler)(int) = SIG_DFL;
+};
+
+// Takes the Hello of the helper if that is not done yet, asks for a capture to path and reads its request off the wire
+void beginCapture(Link &link, const QString &path, quint32 &id)
+{
+    if (link.hello.count() == 0) {
+        link.send(helloFrame());
+        QTRY_COMPARE_WITH_TIMEOUT(link.hello.count(), 1, scaledMs(8000));
+    }
+    const int before = int(link.received.size());
+    id = link.client->capture(path);
+    QVERIFY(link.receive(before + 1));
+    QVERIFY(link.received.last().hasRequest());
+    QVERIFY(link.received.last().request().hasCapture());
+    QCOMPARE(link.received.last().request().id_proto(), id);
+}
+
+bool isError(const QSignalSpy &spy, int index, HelperClient::RequestError error)
+{
+    return spy.at(index).at(1).value<HelperClient::RequestError>() == error;
+}
+
+// How a capture that was running ends
+enum Ending { ErrorReply, LinkEnds, WrongTotal, TooMuch };
 } // namespace
 
 class TestHelperClient : public QObject {
@@ -341,7 +424,7 @@ class TestHelperClient : public QObject {
         QCOMPARE(link.closed.count(), 0);
     }
 
-    void aReplyForAnUnsentOrAnsweredIdEndsTheLink()
+    void aReplyOrChunkForAnAnsweredIdEndsTheLink()
     {
         {
             Link link;
@@ -350,18 +433,56 @@ class TestHelperClient : public QObject {
             QTRY_COMPARE_WITH_TIMEOUT(link.closed.count(), 1, scaledMs(8000));
             QCOMPARE(link.reply.count(), 0);
         }
-        Link link;
-        link.send(helloFrame());
-        QCOMPARE(link.client->request(iconRequest()), 1u);
-        // The reply comes after the client has the request on the wire, and so has recorded it
-        QVERIFY(link.receive(1));
-        link.send(replyFrame(1));
-        QTRY_COMPARE_WITH_TIMEOUT(link.reply.count(), 1, scaledMs(8000));
-        QCOMPARE(link.reply.at(0).at(0).value<kensa::v1::Reply>().id_proto(), 1u);
-        QCOMPARE(link.closed.count(), 0);
-        link.send(replyFrame(1));
-        QTRY_COMPARE_WITH_TIMEOUT(link.closed.count(), 1, scaledMs(8000));
-        QCOMPARE(link.reply.count(), 1);
+        {
+            Link link;
+            link.send(helloFrame());
+            QCOMPARE(link.client->request(iconRequest()), 1u);
+            // The reply comes after the client has the request on the wire, and so has recorded it
+            QVERIFY(link.receive(1));
+            link.send(replyFrame(1));
+            QTRY_COMPARE_WITH_TIMEOUT(link.reply.count(), 1, scaledMs(8000));
+            QCOMPARE(link.reply.at(0).at(0).value<kensa::v1::Reply>().id_proto(), 1u);
+            QCOMPARE(link.closed.count(), 0);
+            link.send(replyFrame(1));
+            QTRY_COMPARE_WITH_TIMEOUT(link.closed.count(), 1, scaledMs(8000));
+            QCOMPARE(link.reply.count(), 1);
+        }
+        // A chunk for an id that was never sent
+        {
+            Link link;
+            link.send(helloFrame());
+            link.send(chunkFrame(7, QByteArray("x")));
+            QTRY_COMPARE_WITH_TIMEOUT(link.closed.count(), 1, scaledMs(8000));
+        }
+        // A chunk for a request that is not a capture, and a capture's body in the reply to one
+        for (const bool chunk : {true, false}) {
+            Link link;
+            link.send(helloFrame());
+            QCOMPARE(link.client->request(iconRequest()), 1u);
+            QVERIFY(link.receive(1));
+            link.send(chunk ? chunkFrame(1, QByteArray("x")) : captureDoneFrame(1, 0));
+            QTRY_COMPARE_WITH_TIMEOUT(link.closed.count(), 1, scaledMs(8000));
+            QCOMPARE(link.reply.count(), 0);
+            QTRY_COMPARE_WITH_TIMEOUT(link.failed.count(), 1, scaledMs(8000));
+            QVERIFY(isError(link.failed, 0, HelperClient::RequestError::HelperGone));
+        }
+        // A chunk and a second reply after the reply of a capture; the finished file stays
+        for (const bool chunk : {true, false}) {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            const QString path = dir.filePath(QStringLiteral("capture.tar"));
+            Link link;
+            quint32 id = 0;
+            beginCapture(link, path, id);
+            link.send(chunkFrame(id, QByteArray("abc")) + captureDoneFrame(id, 3));
+            QTRY_COMPARE_WITH_TIMEOUT(link.reply.count(), 1, scaledMs(8000));
+            QCOMPARE(link.closed.count(), 0);
+            link.send(chunk ? chunkFrame(id, QByteArray("d")) : captureDoneFrame(id, 3));
+            QTRY_COMPARE_WITH_TIMEOUT(link.closed.count(), 1, scaledMs(8000));
+            QCOMPARE(link.reply.count(), 1);
+            QCOMPARE(link.failed.count(), 0);
+            QCOMPARE(QFileInfo(path).size(), qint64(3));
+        }
     }
 
     void anEventEndsTheLink()
@@ -448,6 +569,202 @@ class TestHelperClient : public QObject {
         link.send(sampleFrame(1));
         QTRY_COMPARE_WITH_TIMEOUT(link.sample.count(), 1, scaledMs(8000));
         QCOMPARE(link.hello.count(), 1);
+        QCOMPARE(link.closed.count(), 0);
+    }
+
+    void aCaptureWritesItsChunksToItsFile()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("capture.tar"));
+        // A file that is there already is replaced, not appended to
+        {
+            QFile old(path);
+            QVERIFY(old.open(QIODevice::WriteOnly));
+            old.write(QByteArray(100, 'o'));
+        }
+        Link link;
+        quint32 id = 0;
+        beginCapture(link, path, id);
+        QCOMPARE(id, 1u);
+        const QByteArray first(1024 * 1024, 'a');
+        const QByteArray second("the end");
+        link.send(chunkFrame(id, first) + chunkFrame(id, QByteArray()) + chunkFrame(id, second)
+                  + captureDoneFrame(id, quint64(first.size() + second.size())));
+        QTRY_COMPARE_WITH_TIMEOUT(link.reply.count(), 1, scaledMs(8000));
+        const kensa::v1::Reply reply = link.reply.at(0).at(0).value<kensa::v1::Reply>();
+        QCOMPARE(reply.id_proto(), id);
+        QVERIFY(reply.hasCapture());
+        QCOMPARE(reply.capture().totalBytes(), quint64(first.size() + second.size()));
+        // The file is complete and closed when the reply is delivered
+        QFile written(path);
+        QVERIFY(written.open(QIODevice::ReadOnly));
+        QCOMPARE(written.readAll(), first + second);
+        QCOMPARE(link.failed.count(), 0);
+        QCOMPARE(link.closed.count(), 0);
+    }
+
+    void aFailedCaptureLeavesNoFile_data()
+    {
+        QTest::addColumn<int>("ending");
+        QTest::newRow("an error reply") << int(ErrorReply);
+        QTest::newRow("the end of the link") << int(LinkEnds);
+        QTest::newRow("a total that does not match") << int(WrongTotal);
+        QTest::newRow("more than 64 MiB") << int(TooMuch);
+    }
+
+    void aFailedCaptureLeavesNoFile()
+    {
+        QFETCH(int, ending);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("capture.tar"));
+        Link link;
+        quint32 id = 0;
+        beginCapture(link, path, id);
+        // The chunk is taken before the frames behind it on the socket, and the target does not appear while the capture runs
+        link.send(chunkFrame(id, QByteArray(1000, 'a')));
+        QVERIFY(!QFileInfo::exists(path));
+
+        switch (ending) {
+        case ErrorReply:
+            link.send(replyFrame(id));
+            QTRY_COMPARE_WITH_TIMEOUT(link.reply.count(), 1, scaledMs(8000));
+            // The error reply is delivered as it is, with no file behind it and the link kept
+            QCOMPARE(link.reply.at(0).at(0).value<kensa::v1::Reply>().id_proto(), id);
+            QVERIFY(isEmpty(dir));
+            QCOMPARE(link.closed.count(), 0);
+            QCOMPARE(link.failed.count(), 0);
+            return;
+        case LinkEnds:
+            link.closePeer();
+            break;
+        case WrongTotal:
+            link.send(captureDoneFrame(id, 1001));
+            break;
+        case TooMuch: {
+            const QByteArray chunk = chunkFrame(id, QByteArray(1024 * 1024, 'b'));
+            for (int i = 0; i < 64; ++i)
+                link.send(chunk);
+            break;
+        }
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(link.closed.count(), 1, scaledMs(20000));
+        QTRY_COMPARE_WITH_TIMEOUT(link.failed.count(), 1, scaledMs(8000));
+        QCOMPARE(link.failed.at(0).at(0).toUInt(), id);
+        QVERIFY(isError(link.failed, 0, HelperClient::RequestError::HelperGone));
+        QCOMPARE(link.reply.count(), 0);
+        QVERIFY(isEmpty(dir));
+    }
+
+    void aFailedCaptureLeavesAFileThatWasThereAsItWas()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("capture.tar"));
+        QFile before(path);
+        QVERIFY(before.open(QIODevice::WriteOnly));
+        QCOMPARE(before.write("kept"), qint64(4));
+        before.close();
+        Link link;
+        quint32 id = 0;
+        beginCapture(link, path, id);
+        link.send(chunkFrame(id, QByteArray(1000, 'a')));
+        link.closePeer();
+        QTRY_COMPARE_WITH_TIMEOUT(link.failed.count(), 1, scaledMs(8000));
+        QFile after(path);
+        QVERIFY(after.open(QIODevice::ReadOnly));
+        QCOMPARE(after.readAll(), QByteArray("kept"));
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden).size(), 1);
+    }
+
+    void aCaptureToAFileThatCannotBeOpenedSendsNothing()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Link link;
+        link.send(helloFrame());
+        QTRY_COMPARE_WITH_TIMEOUT(link.hello.count(), 1, scaledMs(8000));
+        // A folder that is not there, and a folder where a file should be: the folder stays
+        const QString missing = dir.filePath(QStringLiteral("missing/capture.tar"));
+        QCOMPARE(link.client->capture(missing), 1u);
+        QCOMPARE(link.client->capture(dir.path()), 2u);
+        QTRY_COMPARE_WITH_TIMEOUT(link.failed.count(), 2, scaledMs(8000));
+        for (int i = 0; i < 2; ++i) {
+            QCOMPARE(link.failed.at(i).at(0).toUInt(), quint32(i + 1));
+            QVERIFY(isError(link.failed, i, HelperClient::RequestError::CannotWrite));
+        }
+        QVERIFY(!QFileInfo::exists(missing));
+        QVERIFY(QFileInfo(dir.path()).isDir());
+        // No request went out for either, and the link goes on
+        QCOMPARE(link.client->request(iconRequest()), 3u);
+        QVERIFY(link.receive(1));
+        QVERIFY(link.received.at(0).hasRequest());
+        QCOMPARE(link.received.at(0).request().id_proto(), 3u);
+        QCOMPARE(link.closed.count(), 0);
+    }
+
+    void aFailedWriteDropsTheCaptureAndTakesItsChunksAndReply()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("capture.tar"));
+        Link link;
+        quint32 id = 0;
+        beginCapture(link, path, id);
+        {
+            FileSizeLimit limit(0);
+            link.send(chunkFrame(id, QByteArray(4096, 'a')));
+            QTRY_COMPARE_WITH_TIMEOUT(link.failed.count(), 1, scaledMs(8000));
+        }
+        QCOMPARE(link.failed.at(0).at(0).toUInt(), id);
+        QVERIFY(isError(link.failed, 0, HelperClient::RequestError::CannotWrite));
+        QVERIFY(isEmpty(dir));
+
+        // The rest of the capture is taken without a word: its chunks, and a reply whose total is not the bytes that were written. The Sample behind them shows that they were read
+        link.send(chunkFrame(id, QByteArray(10, 'b')) + captureDoneFrame(id, 12345)
+                  + sampleFrame(1));
+        QTRY_COMPARE_WITH_TIMEOUT(link.sample.count(), 1, scaledMs(8000));
+        QCOMPARE(link.closed.count(), 0);
+        QCOMPARE(link.reply.count(), 0);
+        QCOMPARE(link.failed.count(), 1);
+        QVERIFY(isEmpty(dir));
+
+        // The next capture is let through
+        const QString next = dir.filePath(QStringLiteral("next.tar"));
+        QCOMPARE(link.client->capture(next), 2u);
+        QVERIFY(link.receive(2));
+        QVERIFY(link.received.at(1).request().hasCapture());
+        QCOMPARE(link.failed.count(), 1);
+    }
+
+    void aSecondCaptureFailsWithoutARequest()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString first = dir.filePath(QStringLiteral("first.tar"));
+        const QString second = dir.filePath(QStringLiteral("second.tar"));
+        Link link;
+        quint32 id = 0;
+        beginCapture(link, first, id);
+        QCOMPARE(link.client->capture(second), 2u);
+        QTRY_COMPARE_WITH_TIMEOUT(link.failed.count(), 1, scaledMs(8000));
+        QCOMPARE(link.failed.at(0).at(0).toUInt(), 2u);
+        QVERIFY(isError(link.failed, 0, HelperClient::RequestError::CaptureRunning));
+        // Nothing is made for the refused one
+        QVERIFY(!QFileInfo::exists(second));
+        QCOMPARE(link.client->request(iconRequest()), 3u);
+        QVERIFY(link.receive(2));
+        QCOMPARE(link.received.at(1).request().id_proto(), 3u);
+
+        // Once the first one is over, another is let through
+        link.send(chunkFrame(id, QByteArray("abc")) + captureDoneFrame(id, 3) + sampleFrame(1));
+        QTRY_COMPARE_WITH_TIMEOUT(link.sample.count(), 1, scaledMs(8000));
+        QCOMPARE(link.reply.count(), 1);
+        QCOMPARE(link.client->capture(second), 4u);
+        QVERIFY(link.receive(3));
+        QCOMPARE(link.received.at(2).request().id_proto(), 4u);
+        QCOMPARE(link.failed.count(), 1);
         QCOMPARE(link.closed.count(), 0);
     }
 
