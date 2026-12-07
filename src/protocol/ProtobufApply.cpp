@@ -30,6 +30,8 @@ enum class Kind {
     Packed64,
     // a bytes field that holds one byte per row: the bytes over all chunks
     Bytes,
+    // a fixed-width 64-bit scalar
+    Fixed64,
     // a field the client does not decode yet
     Reject,
 };
@@ -153,10 +155,34 @@ constexpr FieldLimit sampleRows[] = {
 };
 constexpr Message sampleMessage = message(14, sampleRows);
 
-// Only a Sample is decoded today; the other bodies get a table of their own when the client reads them
+constexpr Message limitsMessage = leaf(11);
+constexpr FieldLimit capabilitiesRows[] = {
+    {12, Kind::Bytes, 256},
+};
+constexpr Message capabilitiesMessage = message(13, capabilitiesRows);
+constexpr FieldLimit helloRows[] = {
+    {3, Kind::Bytes, 32},
+    {4, Kind::Fixed64},
+    {5, Kind::Nested, 0, &limitsMessage},
+    {6, Kind::Nested, 0, &capabilitiesMessage},
+    {8, Kind::Bytes, 16},
+};
+constexpr Message helloMessage = message(10, helloRows);
+
+// No request is served yet, so a reply has an id and an error and no body
+constexpr FieldLimit replyRows[] = {
+    {3, Kind::Reject}, {4, Kind::Reject}, {5, Kind::Reject}, {6, Kind::Reject}, {7, Kind::Reject},
+};
+constexpr Message replyMessage = message(7, replyRows);
+
+// The bodies of the app (Configure, Ack, Request) never come from the helper, and an Event is refused until a request can cause one
 constexpr FieldLimit envelopeRows[] = {
-    {1, Kind::Reject}, {2, Kind::Reject}, {3, Kind::Nested, 0, &sampleMessage},
-    {4, Kind::Reject}, {5, Kind::Reject}, {6, Kind::Reject},
+    {1, Kind::Nested, 0, &helloMessage},
+    {2, Kind::Reject},
+    {3, Kind::Nested, 0, &sampleMessage},
+    {4, Kind::Reject},
+    {5, Kind::Reject},
+    {6, Kind::Nested, 0, &replyMessage},
     {7, Kind::Reject},
 };
 constexpr Message envelopeMessage = message(7, envelopeRows);
@@ -289,6 +315,8 @@ bool within(QByteArrayView data, const Message &message, Scan &scan)
             case Kind::Bytes:
                 count.bytes += size_t(body.size());
                 return wire == 2 && count.bytes <= limit.max;
+            case Kind::Fixed64:
+                return wire == 1;
             case Kind::Reject:
                 return false;
             }

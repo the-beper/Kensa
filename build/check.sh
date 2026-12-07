@@ -87,6 +87,10 @@ if [ "$phase" != gates ]; then
 
     step "Rust tests"
     cargo test --locked --all-features
+    # The helper that the test above built, for the C++ test that runs it (the checkout's target folder, which cargo uses unless told otherwise)
+    KENSA_HELPER="$PWD/target/debug/kensa-helper"
+    [ -x "$KENSA_HELPER" ] || { echo "cargo test did not build $KENSA_HELPER" >&2; exit 1; }
+    export KENSA_HELPER
 
     step "Crate licenses"
     # The notices of the linked crates, shipped with the app, must match Cargo.lock

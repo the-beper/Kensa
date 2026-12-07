@@ -8,17 +8,23 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::os::unix::net::UnixStream;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use kensa_helper::frame::{MAX_FRAME_FROM_HELPER, MAX_FRAME_TO_HELPER, read_frame, write_frame};
+use kensa_helper::v1::{self, envelope::Body};
+use kensa_helper::{SCHEMA_ID, fnv1a64, limits};
+use prost::Message;
+
 const HELPER: &str = env!("CARGO_BIN_EXE_kensa-helper");
+const WAIT: Duration = Duration::from_secs(10);
+const MAX_HELLO: usize = 16 * 1024;
 
 struct Serving {
     child: Child,
-    reader: BufReader<UnixStream>,
-    writer: UnixStream,
+    stream: UnixStream,
 }
 
 impl Serving {
@@ -43,71 +49,80 @@ impl Serving {
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
         let child = command.spawn().unwrap();
-        let reader = BufReader::new(mine.try_clone().unwrap());
+        mine.set_read_timeout(Some(WAIT)).unwrap();
         Serving {
             child,
-            reader,
-            writer: mine,
+            stream: mine,
         }
     }
 
-    fn line(&mut self) -> String {
-        self.reader
-            .get_ref()
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        let mut line = String::new();
-        self.reader.read_line(&mut line).unwrap();
-        line
+    fn recv(&mut self) -> Body {
+        let envelope = read_frame(&mut self.stream, MAX_FRAME_FROM_HELPER).unwrap();
+        envelope.unwrap().body.unwrap()
     }
 
-    fn send(&mut self, text: &str) {
-        self.writer.write_all(text.as_bytes()).unwrap();
+    fn hello(&mut self) -> v1::Hello {
+        match self.recv() {
+            Body::Hello(hello) => hello,
+            other => panic!("the first frame is not a hello: {other:?}"),
+        }
     }
 
-    fn finish(mut self) -> std::process::ExitStatus {
-        // The reader is a second descriptor of the same socket
-        drop(self.writer);
-        drop(self.reader);
+    fn sample(&mut self) -> v1::Sample {
+        match self.recv() {
+            Body::Sample(sample) => sample,
+            other => panic!("not a sample: {other:?}"),
+        }
+    }
+
+    fn reply(&mut self) -> v1::Reply {
+        match self.recv() {
+            Body::Reply(reply) => reply,
+            other => panic!("not a reply: {other:?}"),
+        }
+    }
+
+    fn send(&mut self, body: Body) {
+        let envelope = v1::Envelope { body: Some(body) };
+        write_frame(&mut self.stream, &envelope, MAX_FRAME_TO_HELPER).unwrap();
+    }
+
+    fn wait(&mut self) -> ExitStatus {
         let started = Instant::now();
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 return status;
             }
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "the helper did not exit at the end of the socket"
-            );
+            assert!(started.elapsed() < WAIT, "the helper did not exit");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+
+    fn finish(mut self) -> ExitStatus {
+        self.stream.shutdown(std::net::Shutdown::Both).unwrap();
+        self.wait()
+    }
 }
 
-fn field<'a>(hello: &'a str, key: &str) -> &'a str {
-    hello
-        .trim_end()
-        .split(' ')
-        .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
-        .unwrap_or_else(|| panic!("no {key} in {hello:?}"))
+fn capabilities(hello: &v1::Hello) -> &v1::Capabilities {
+    hello.capabilities.as_ref().unwrap()
 }
 
 #[test]
 fn the_fd_start_names_the_process_closes_its_file_and_checks_the_host_path() {
     let host_path = format!("--host-path={HELPER}");
-    let mut helper = Serving::start(&["--build=test-build", &host_path], true);
-    let hello = helper.line();
-    assert!(hello.starts_with("hello "), "{hello:?}");
-    assert_eq!(field(&hello, "version"), env!("CARGO_PKG_VERSION"));
-    assert_eq!(field(&hello, "build"), "test-build");
-    assert_eq!(field(&hello, "mode"), "host");
+    let mut helper = Serving::start(&[&host_path], true);
+    let hello = helper.hello();
+    assert_eq!(hello.helper_version, env!("CARGO_PKG_VERSION"));
+    assert!(!capabilities(&hello).sandboxed);
     // An exec through the link leaves the name 4; the helper sets its own
-    assert_eq!(field(&hello, "comm"), "kensa-helper");
-    assert_eq!(field(&hello, "fd4"), "closed");
-    assert_eq!(field(&hello, "host_path"), "same");
-    let pid = field(&hello, "pid");
+    assert_eq!(hello.process_name, b"kensa-helper");
+    assert_eq!(hello.own_file, v1::OwnFile::Closed as i32);
+    assert_eq!(hello.host_path_check, v1::HostPathCheck::Same as i32);
+    assert_eq!(hello.pid, helper.child.id());
     // No descriptor of the helper still leads to its own file
     let own_file = fs::canonicalize(HELPER).unwrap();
-    for entry in fs::read_dir(format!("/proc/{pid}/fd")).unwrap() {
+    for entry in fs::read_dir(format!("/proc/{}/fd", hello.pid)).unwrap() {
         let target = fs::read_link(entry.unwrap().path()).unwrap();
         assert_ne!(target, own_file);
     }
@@ -115,47 +130,94 @@ fn the_fd_start_names_the_process_closes_its_file_and_checks_the_host_path() {
 }
 
 #[test]
+fn the_fd_start_says_hello_in_a_frame_with_the_schema_id() {
+    let mut helper = Serving::start(&[], true);
+    let envelope = read_frame(&mut helper.stream, MAX_HELLO as u32)
+        .unwrap()
+        .unwrap();
+    assert!(envelope.encoded_len() <= MAX_HELLO);
+    let Some(Body::Hello(hello)) = envelope.body else {
+        panic!("the first frame is not a hello: {envelope:?}");
+    };
+    assert_eq!((hello.version_major, hello.version_minor), (1, 0));
+    // The constant the helper was built with is the hash of the file in the repository
+    let proto = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../protocol/kensa.proto"
+    ))
+    .unwrap();
+    assert_eq!(hello.schema_id, fnv1a64(&proto));
+    assert_eq!(hello.schema_id, SCHEMA_ID);
+    assert_eq!(hello.limits, Some(limits::announced()));
+    let caps = capabilities(&hello);
+    assert!(caps.user_hz > 0);
+    assert!(!caps.kernel_release.is_empty() && caps.kernel_release.len() <= 256);
+    assert!(!caps.own_scope_known);
+    assert!(helper.finish().success());
+}
+
+#[test]
 fn the_app_path_start_has_no_descriptor_4_and_a_different_file_is_noticed() {
     let other = format!("--host-path={}", env!("CARGO_MANIFEST_PATH"));
     let mut helper = Serving::start(&[&other, "--sandboxed"], false);
-    let hello = helper.line();
-    assert_eq!(field(&hello, "mode"), "sandboxed");
-    assert_eq!(field(&hello, "fd4"), "absent");
-    assert_eq!(field(&hello, "host_path"), "different");
-    assert_eq!(field(&hello, "comm"), "kensa-helper");
+    let hello = helper.hello();
+    assert!(capabilities(&hello).sandboxed);
+    assert_eq!(hello.own_file, v1::OwnFile::Absent as i32);
+    assert_eq!(hello.host_path_check, v1::HostPathCheck::Different as i32);
+    assert_eq!(hello.process_name, b"kensa-helper");
     assert!(helper.finish().success());
 
     let mut helper = Serving::start(&["--host-path=/nonexistent/kensa-helper"], false);
-    assert_eq!(field(&helper.line(), "host_path"), "missing");
+    let hello = helper.hello();
+    assert_eq!(hello.host_path_check, v1::HostPathCheck::Missing as i32);
+    assert!(!capabilities(&hello).sandboxed);
     assert!(helper.finish().success());
 
     let mut helper = Serving::start(&[], false);
-    assert_eq!(field(&helper.line(), "host_path"), "unchecked");
+    let hello = helper.hello();
+    assert_eq!(hello.host_path_check, v1::HostPathCheck::Unchecked as i32);
     assert!(helper.finish().success());
 }
 
 #[test]
 fn the_helper_samples_until_acknowledged_and_refuses_the_rest() {
     let mut helper = Serving::start(&[], true);
-    assert!(helper.line().starts_with("hello "));
-    // A request that runs something, and the echo of an earlier stand-in
-    helper.send("exec sh\necho hi\n");
-    assert_eq!(helper.line(), "error NotAllowed\n");
-    assert_eq!(helper.line(), "error NotAllowed\n");
-    helper.send("configure 20\n");
-    assert_eq!(helper.line(), "sample 1\n");
-    helper.send("ack 1\n");
-    assert_eq!(helper.line(), "sample 2\n");
+    helper.hello();
+    // A request of a kind that runs something, and one with no body at all
+    let signal = v1::request::Body::SignalProcesses(v1::SignalProcesses {
+        targets: vec![v1::ProcessKey {
+            pid: 1,
+            start_time: 1,
+        }],
+        signal: v1::Signal::Kill.into(),
+    });
+    for (id, body) in [(1, Some(signal)), (2, None)] {
+        helper.send(Body::Request(v1::Request { id, body }));
+        let reply = helper.reply();
+        assert_eq!(reply.id, id);
+        assert_eq!(reply.error, v1::Error::Unsupported as i32);
+    }
+    helper.send(Body::Configure(v1::Configure {
+        interval_ms: limits::MIN_INTERVAL_MS,
+        ..v1::Configure::default()
+    }));
+    let first = helper.sample();
+    assert_eq!((first.seq, first.skipped), (1, 0));
+    assert!(first.monotonic_ns > 0);
+    helper.send(Body::Ack(v1::Ack { seq: first.seq }));
+    assert_eq!(helper.sample().seq, 2);
     assert!(helper.finish().success());
 }
 
 #[test]
-fn a_line_over_the_cap_ends_the_helper() {
+fn a_frame_over_the_cap_ends_the_helper() {
     let mut helper = Serving::start(&[], true);
-    assert!(helper.line().starts_with("hello "));
-    helper.send(&"x".repeat(10_000));
-    let status = helper.child.wait().unwrap();
-    assert!(status.success());
+    helper.hello();
+    helper
+        .stream
+        .write_all(&(MAX_FRAME_TO_HELPER + 1).to_le_bytes())
+        .unwrap();
+    assert_eq!(helper.wait().code(), Some(1));
 }
 
 #[test]

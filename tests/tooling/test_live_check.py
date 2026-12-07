@@ -24,7 +24,7 @@ APP_ID = "io.github.the_beper.Kensa"
 COMMIT = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 NEW_COMMIT = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 
-# The log lines are the ones src/core/HostLauncher.cpp writes; the helper is a copy of sh named kensa-helper, started by a copy of sh named flatpak-session-helper, as on the host
+# The log lines are the ones src/core/HelperRun.cpp and HostLauncher.cpp write; the helper is a copy of sh named kensa-helper, started by a copy of sh named flatpak-session-helper, as on the host
 FAKE_FLATPAK = """#!/bin/sh
 app=io.github.the_beper.Kensa
 override=$HOME/.local/share/flatpak/overrides/$app
@@ -38,7 +38,7 @@ run() {
         say "HostCommand failed: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable"
         say "no helper on the host (NoGrant): running it in the sandbox"
         say "starting the helper in the sandbox"
-        say "the helper 4242 answers: version 0.0.1, build x, mode sandboxed, name kensa-helper, own file absent, host path unchecked"
+        say "the helper 4242 answers: version 0.0.1, mode sandboxed, name kensa-helper, own file absent, host path unchecked"
         while :; do sleep 1; done
     fi
     while :; do
@@ -55,7 +55,7 @@ run() {
         "$FAKE_DIR/flatpak-session-helper" -c '"$1" -c "$3" & echo $! >"$2"; wait' x "$FAKE_DIR/kensa-helper" "$FAKE_DIR/pid" 'while :; do sleep 1; done' &
         session=$!
         until [ -s "$FAKE_DIR/pid" ]; do sleep 0.1; done
-        say "the helper $(cat "$FAKE_DIR/pid") answers: version 0.0.1, build x, mode host, name kensa-helper, own file $own, host path same"
+        say "the helper $(cat "$FAKE_DIR/pid") answers: version 0.0.1, mode host, name kensa-helper, own file $own, host path same"
         wait "$session"
     done
 }
