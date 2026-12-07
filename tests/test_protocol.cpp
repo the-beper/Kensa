@@ -191,8 +191,10 @@ class ProtocolTest : public QObject {
         QProtobufSerializer serializer;
         QVERIFY(decoded.deserialize(&serializer, envelope));
         QCOMPARE(decoded.serialize(&serializer), envelope);
-        // the scan lets every sample of the helper through, and no other body until the client reads it
-        QCOMPARE(scan(envelope), name.startsWith(QLatin1String("sample-")));
+        // the scan lets every sample and hello of the helper through, a reply that has no body, and no other body until the client reads it
+        QCOMPARE(scan(envelope), name.startsWith(QLatin1String("sample-"))
+                                     || name.startsWith(QLatin1String("hello"))
+                                     || name == QLatin1String("reply-busy"));
     }
 
     void theHelloGoldenCarriesTheLimitsTheAppUses()
@@ -799,12 +801,44 @@ class ProtocolTest : public QObject {
         // the envelope's singular Sample
         QVERIFY(scan(fieldOf(3, QByteArray())));
         QVERIFY(!scan(fieldOf(3, QByteArray()) + fieldOf(3, QByteArray())));
-        // the sample's own scalars need no bound, and a message of another body is refused whole
+        // the sample's own scalars need no bound, a hello and a reply are read, and the other bodies are refused whole
         QVERIFY(scan(atPath({}, QByteArray("\x08\x01\x08\x02", 4))));
-        for (const quint32 field : {1u, 2u, 4u, 5u, 6u, 7u}) {
+        for (const quint32 field : {1u, 6u}) {
+            QVERIFY(scan(fieldOf(field, QByteArray())));
+            QVERIFY(!scan(fieldOf(field, QByteArray()) + fieldOf(field, QByteArray())));
+        }
+        for (const quint32 field : {2u, 4u, 5u, 7u}) {
             QVERIFY(!scan(fieldOf(field, QByteArray())));
         }
         QVERIFY(!scan(fieldOf(4, QByteArray("\x08\x02", 2))));
+    }
+
+    void theHelloAndTheReplyAreBoundedOnTheWire()
+    {
+        const auto hello = [](const QByteArray &content) { return scan(fieldOf(1, content)); };
+        QVERIFY(hello(fieldOf(3, QByteArray(32, 'v'))));
+        QVERIFY(!hello(fieldOf(3, QByteArray(33, 'v'))));
+        QVERIFY(hello(fieldOf(8, QByteArray(16, 'n'))));
+        QVERIFY(!hello(fieldOf(8, QByteArray(17, 'n'))));
+        QVERIFY(hello(fieldOf(6, fieldOf(12, QByteArray(256, 'k')))));
+        QVERIFY(!hello(fieldOf(6, fieldOf(12, QByteArray(257, 'k')))));
+        // texts split over several occurrences count together
+        QVERIFY(!hello(fieldOf(3, QByteArray(17, 'v')) + fieldOf(3, QByteArray(16, 'v'))));
+        // the schema id is a fixed-width value, the other scalars are varints, and a message comes once
+        QVERIFY(hello(tagOf(4, 1) + QByteArray(8, '\0')));
+        QVERIFY(!hello(tagOf(4, 0) + QByteArray(1, '\0')));
+        QVERIFY(!hello(tagOf(1, 1) + QByteArray(8, '\0')));
+        QVERIFY(!hello(fieldOf(7, QByteArray())));
+        QVERIFY(hello(fieldOf(5, QByteArray("\x08\x01", 2))));
+        QVERIFY(!hello(fieldOf(5, QByteArray()) + fieldOf(5, QByteArray())));
+        QVERIFY(!hello(fieldOf(6, QByteArray()) + fieldOf(6, QByteArray())));
+        QVERIFY(!hello(fieldOf(5, tagOf(1, 1) + QByteArray(8, '\0'))));
+
+        // a reply with an id and an error passes, and none with a body does
+        QVERIFY(scan(fieldOf(6, QByteArray("\x08\x09\x10\x0b", 4))));
+        for (const quint32 field : {3u, 4u, 5u, 6u, 7u}) {
+            QVERIFY(!scan(fieldOf(6, fieldOf(field, QByteArray()))));
+        }
     }
 
     void theWireScanRefusesWhatQtProtobufWouldReadDifferently()

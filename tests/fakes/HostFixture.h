@@ -86,6 +86,8 @@ struct Fixture {
         timing.minSilenceMs = 0;
         timing.backoffMs = {scaledMs(20), scaledMs(20), scaledMs(20), scaledMs(20)};
         timing.callMs = scaledMs(5000);
+        // Out of reach of a test that is not about the probes
+        timing.probeMs = {3600 * 1000};
         return config;
     }
 

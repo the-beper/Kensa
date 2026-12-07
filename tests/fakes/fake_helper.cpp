@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Kensa contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A stand-in for kensa-helper that speaks the same line protocol (helper/src/serve.rs) and misbehaves on request. The mode comes from KENSA_FAKE_HOST, or from KENSA_FAKE_SANDBOX when it was started with --sandboxed: normal, silent (never says hello), exit-early, bad-hello, flood (a line that never ends), crash (aborts after the first request) or hang (stops reading and answering after KENSA_FAKE_SAMPLES samples, 2 by default, and ignores the end of the socket). KENSA_FAKE_COUNTER names a file that counts the starts, and only the first KENSA_FAKE_BAD_STARTS of them (all by default) take the mode
+// A stand-in for kensa-helper that speaks the frames of protocol/kensa.proto (helper/src/serve.rs) and misbehaves on request: it says Hello at once, sends a header-only Sample after each Ack on the interval of Configure, and answers every request with ERROR_UNSUPPORTED. The mode comes from KENSA_FAKE_HOST, or from KENSA_FAKE_SANDBOX when it was started with --sandboxed: normal, silent (never says hello), exit-early, bad-hello (a first frame that is not a Hello), sample-first (a Sample before the Hello), wrong-schema (a Hello with another schema id), wrong-major (a Hello of protocol 2), flood (a Hello, then a length prefix whose body never comes), oversized (a Hello, then a length prefix above any cap), crash (aborts at the first frame of the app) or hang (stops reading and answering after KENSA_FAKE_SAMPLES samples, 2 by default, and ignores the end of the socket). KENSA_FAKE_VERSION is the version a helper on the host reports instead of this build's. KENSA_FAKE_COUNTER names a file that counts the starts, and only the first KENSA_FAKE_BAD_STARTS of them (all by default) take the mode
+#include <QByteArray>
+#include <QProtobufSerializer>
+#include <QtEndian>
+#include <QtProtobuf/qprotobufregistration.h>
+
 #include <poll.h>
 #include <signal.h>
 #include <sys/prctl.h>
@@ -14,9 +19,16 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
+
+#include "kensa.qpb.h"
+#include "protocol/Frame.h"
+#include "protocol/SchemaId.h"
 
 namespace {
 using Clock = std::chrono::steady_clock;
+
+QProtobufSerializer serializer;
 
 std::string env(const char *name, const char *fallback = "")
 {
@@ -24,16 +36,29 @@ std::string env(const char *name, const char *fallback = "")
     return value ? value : fallback;
 }
 
-void writeAll(int fd, const std::string &text)
+void writeAll(int fd, const QByteArray &bytes)
 {
-    for (size_t done = 0; done < text.size();) {
-        const ssize_t n = ::write(fd, text.data() + done, text.size() - done);
+    for (qsizetype done = 0; done < bytes.size();) {
+        const ssize_t n = ::write(fd, bytes.constData() + done, size_t(bytes.size() - done));
         if (n < 0 && errno == EINTR)
             continue;
         if (n <= 0)
             _exit(0);
-        done += size_t(n);
+        done += n;
     }
+}
+
+QByteArray prefixOf(quint32 length)
+{
+    QByteArray prefix(4, '\0');
+    qToLittleEndian<quint32>(length, prefix.data());
+    return prefix;
+}
+
+void sendFrame(int fd, const kensa::v1::Envelope &envelope)
+{
+    const QByteArray body = envelope.serialize(&serializer);
+    writeAll(fd, prefixOf(quint32(body.size())) + body);
 }
 
 // The number of starts before this one, counted in the file the test names
@@ -55,18 +80,55 @@ int countStart()
     return count;
 }
 
-std::string hostPathState(const std::string &path)
+kensa::v1::HostPathCheckGadget::HostPathCheck hostPathState(const std::string &path)
 {
+    using Check = kensa::v1::HostPathCheckGadget::HostPathCheck;
     if (path.empty())
-        return "unchecked";
+        return Check::HOST_PATH_CHECK_UNCHECKED;
     struct stat wanted;
     if (::stat(path.c_str(), &wanted) != 0)
-        return "missing";
+        return Check::HOST_PATH_CHECK_MISSING;
     struct stat running;
     if (::stat("/proc/self/exe", &running) == 0 && running.st_dev == wanted.st_dev
         && running.st_ino == wanted.st_ino)
-        return "same";
-    return "different";
+        return Check::HOST_PATH_CHECK_SAME;
+    return Check::HOST_PATH_CHECK_DIFFERENT;
+}
+
+kensa::v1::Hello makeHello(bool sandboxed, const std::string &version, quint64 schemaId,
+                           bool ownFileClosed, const std::string &hostPath)
+{
+    char name[16] = {};
+    ::prctl(PR_GET_NAME, name);
+    // The limits of the real helper, but for a shorter interval, so that the tests do not wait
+    kensa::v1::Limits limits;
+    limits.setMaxFrameToHelper(64 * 1024);
+    limits.setMaxFrameFromHelper(16 * 1024 * 1024);
+    limits.setMinIntervalMs(10);
+    limits.setMaxIntervalMs(10000);
+    limits.setMaxProcesses(65536);
+    limits.setMaxUsers(4096);
+    limits.setMaxApps(4096);
+    limits.setMaxActionsInFlight(4);
+    limits.setMaxSignalTargets(1024);
+    limits.setMaxReadsInFlight(8);
+    limits.setMaxUnits(16384);
+    kensa::v1::Capabilities capabilities;
+    capabilities.setSandboxed(sandboxed);
+    capabilities.setEuid(::geteuid());
+    capabilities.setUserHz(100);
+    kensa::v1::Hello hello;
+    hello.setVersionMajor(1);
+    hello.setHelperVersion(QString::fromStdString(version));
+    hello.setSchemaId(schemaId);
+    hello.setLimits(limits);
+    hello.setCapabilities(capabilities);
+    hello.setPid(quint32(::getpid()));
+    hello.setProcessName(QByteArray(name));
+    hello.setOwnFile(ownFileClosed ? kensa::v1::OwnFileGadget::OwnFile::OWN_FILE_CLOSED
+                                   : kensa::v1::OwnFileGadget::OwnFile::OWN_FILE_ABSENT);
+    hello.setHostPathCheck(hostPathState(hostPath));
+    return hello;
 }
 
 // Reads until the end of the socket
@@ -89,7 +151,6 @@ int main(int argc, const char *const argv[])
 {
     int fd = 3;
     bool sandboxed = false;
-    std::string build = "unknown";
     std::string hostPath;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -97,11 +158,10 @@ int main(int argc, const char *const argv[])
             sandboxed = true;
         else if (arg.rfind("--fd=", 0) == 0)
             fd = std::atoi(arg.c_str() + 5);
-        else if (arg.rfind("--build=", 0) == 0)
-            build = arg.substr(8);
         else if (arg.rfind("--host-path=", 0) == 0)
             hostPath = arg.substr(12);
     }
+    qRegisterProtobufTypes();
 
     // The version a helper on the host reports, unless a test says another; the sandbox one is always this build's
     const std::string version =
@@ -123,18 +183,41 @@ int main(int argc, const char *const argv[])
         return 0;
     }
     if (mode == "bad-hello") {
-        writeAll(fd, "hello nonsense\n");
+        kensa::v1::Reply reply;
+        reply.setId_proto(1);
+        kensa::v1::Envelope envelope;
+        envelope.setReply(reply);
+        sendFrame(fd, envelope);
         drain(fd);
         return 0;
     }
-    char name[16] = {};
-    ::prctl(PR_GET_NAME, name);
-    writeAll(fd, "hello version=" + version + " build=" + build + " mode="
-                     + (sandboxed ? "sandboxed" : "host") + " pid=" + std::to_string(::getpid())
-                     + " comm=" + name + " fd4=" + (closed ? "closed" : "absent")
-                     + " host_path=" + hostPathState(hostPath) + "\n");
+    if (mode == "sample-first") {
+        kensa::v1::Sample sample;
+        sample.setSeq(1);
+        kensa::v1::Envelope envelope;
+        envelope.setSample(sample);
+        sendFrame(fd, envelope);
+        drain(fd);
+        return 0;
+    }
+    kensa::v1::Envelope helloFrame;
+    helloFrame.setHello(makeHello(sandboxed, version,
+                                  mode == "wrong-schema" ? kensa::SchemaId ^ 1 : kensa::SchemaId,
+                                  closed, hostPath));
+    if (mode == "wrong-major") {
+        kensa::v1::Hello hello = helloFrame.hello();
+        hello.setVersionMajor(2);
+        helloFrame.setHello(hello);
+    }
+    sendFrame(fd, helloFrame);
     if (mode == "flood") {
-        writeAll(fd, std::string(200 * 1024, 'x'));
+        // A frame of 1 MiB with 100 bytes of it
+        writeAll(fd, prefixOf(1024 * 1024) + QByteArray(100, '\0'));
+        drain(fd);
+        return 0;
+    }
+    if (mode == "oversized") {
+        writeAll(fd, prefixOf(0xffffffffu));
         drain(fd);
         return 0;
     }
@@ -142,9 +225,11 @@ int main(int argc, const char *const argv[])
     const int hangAfter = std::atoi(env("KENSA_FAKE_SAMPLES", "2").c_str());
     int intervalMs = 0;
     Clock::time_point next;
-    long sequence = 0;
-    long unacked = 0;
-    std::string pending;
+    quint64 sequence = 0;
+    // Whether the last sample is still waiting for its Ack
+    bool unacked = false;
+    quint32 skipped = 0;
+    QByteArray pending;
     for (;;) {
         int timeout = -1;
         if (intervalMs > 0) {
@@ -161,28 +246,50 @@ int main(int argc, const char *const argv[])
             const ssize_t n = ::read(fd, buffer, sizeof buffer);
             if (n <= 0)
                 return 0;
-            pending.append(buffer, size_t(n));
-            for (size_t newline; (newline = pending.find('\n')) != std::string::npos;) {
-                const std::string line = pending.substr(0, newline);
-                pending.erase(0, newline + 1);
+            pending.append(buffer, n);
+            for (;;) {
+                const kensa::FrameView view = kensa::nextFrame(pending, 64 * 1024);
+                if (view.status == kensa::FrameStatus::TooLarge)
+                    return 1;
+                if (view.status != kensa::FrameStatus::Complete)
+                    break;
                 if (mode == "crash")
                     ::abort();
-                if (line.rfind("configure ", 0) == 0) {
-                    intervalMs = std::atoi(line.c_str() + 10);
+                kensa::v1::Envelope envelope;
+                const bool decoded = envelope.deserialize(&serializer, view.body);
+                pending.remove(0, view.size);
+                if (!decoded)
+                    return 1;
+                if (envelope.hasConfigure()) {
+                    intervalMs = int(envelope.configure().intervalMs());
                     next = Clock::now() + std::chrono::milliseconds(intervalMs);
-                } else if (line.rfind("ack ", 0) == 0) {
-                    if (std::atol(line.c_str() + 4) == unacked)
-                        unacked = 0;
-                } else {
-                    writeAll(fd, "error NotAllowed\n");
+                } else if (envelope.hasAck()) {
+                    unacked = unacked && envelope.ack().seq() != sequence;
+                } else if (envelope.hasRequest()) {
+                    kensa::v1::Reply reply;
+                    reply.setId_proto(envelope.request().id_proto());
+                    reply.setError(kensa::v1::ErrorGadget::Error::ERROR_UNSUPPORTED);
+                    kensa::v1::Envelope answer;
+                    answer.setReply(reply);
+                    sendFrame(fd, answer);
                 }
             }
         } else if (intervalMs > 0) {
-            if (mode == "hang" && sequence >= hangAfter)
+            if (mode == "hang" && sequence >= quint64(hangAfter))
                 hang();
-            if (unacked == 0) {
-                unacked = ++sequence;
-                writeAll(fd, "sample " + std::to_string(sequence) + "\n");
+            if (!unacked) {
+                kensa::v1::Sample sample;
+                sample.setSeq(++sequence);
+                sample.setMonotonicNs(quint64(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                  Clock::now().time_since_epoch())
+                                                  .count()));
+                sample.setSkipped(std::exchange(skipped, 0));
+                kensa::v1::Envelope envelope;
+                envelope.setSample(sample);
+                sendFrame(fd, envelope);
+                unacked = true;
+            } else {
+                ++skipped;
             }
             next = Clock::now() + std::chrono::milliseconds(intervalMs);
         }

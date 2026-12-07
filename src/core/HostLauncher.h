@@ -3,21 +3,22 @@
 // Starts and supervises kensa-helper: on the host through HostCommand of the Flatpak session helper, or in the sandbox (the degraded mode) when the grant is missing or the host start keeps failing
 #pragma once
 
-#include "core/HelperLink.h"
-
 #include <QDBusConnection>
 #include <QElapsedTimer>
-#include <QHash>
 #include <QList>
 #include <QObject>
-#include <QPointer>
-#include <QProcess>
 #include <QString>
 #include <QTimer>
 
 #include <optional>
 
-class QDBusPendingCallWatcher;
+#include "kensa.qpb.h"
+
+class HelperRun;
+
+namespace kensa {
+class SampleStore;
+}
 
 class HostLauncher : public QObject {
     Q_OBJECT
@@ -43,6 +44,9 @@ class HostLauncher : public QObject {
     };
     Q_ENUM(Failure)
 
+    // How a helper is started: through HostCommand on the host, as a child in the sandbox, or as a child of an app that has no sandbox
+    enum class Target { Host, Sandbox, Native };
+
     struct Timing {
         // No hello within this long counts as a failed start
         int helloMs = 3000;
@@ -56,6 +60,8 @@ class HostLauncher : public QObject {
         int restartWindowMs = 60000;
         // The deadline of a HostCommand call
         int callMs = 5000;
+        // After the host failed and the sandbox took over, the host is tried again after these waits, the last one repeating
+        QList<int> probeMs = {60000, 300000, 900000};
     };
 
     struct Config {
@@ -64,8 +70,6 @@ class HostLauncher : public QObject {
         QString sandboxAppDir = QStringLiteral("/app");
         // Its presence says the app runs in a Flatpak sandbox
         QString flatpakInfo = QStringLiteral("/.flatpak-info");
-        // The reported build; empty takes the commit of /.flatpak-info, then the version
-        QString build;
         // The session bus the Flatpak calls go to; unset is the session bus
         std::optional<QDBusConnection> bus;
         Timing timing;
@@ -86,45 +90,43 @@ class HostLauncher : public QObject {
     Failure failure() const { return m_failure; }
     bool canRetry() const;
     // What the running helper said about itself, nothing before its hello
-    std::optional<HelperLink::Hello> hello() const { return m_hello; }
-    // The running helper's link, null between helpers
-    HelperLink *link() const { return m_link; }
+    std::optional<kensa::v1::Hello> hello() const;
+    // What the samples of the running helper have built; empty between helpers
+    const kensa::SampleStore &store() const;
     // The host PID of the helper started through HostCommand, 0 when there is none
-    uint hostPid() const { return m_pid; }
+    uint hostPid() const;
 
   Q_SIGNALS:
     void statusChanged();
     void helperReady();
-    void sampleReceived(quint64 sequence);
+    // A sample of the running helper was applied to the store and acknowledged
+    void sampleApplied(quint64 seq);
 
   private Q_SLOTS:
     void onHostCommandExited(uint pid, uint status);
 
   private:
-    enum class Target { Host, Sandbox, Native };
-
     void beginAttempt();
-    void startOnHost(bool throughDescriptor);
-    void startLocal();
-    void onCallFinished(quint64 generation, bool throughDescriptor,
-                        QDBusPendingCallWatcher *watcher);
-    void attachLink(int descriptor);
-    void onHello(const HelperLink::Hello &hello);
-    // True when a helper on the host is not of this app's version
-    bool isForeignHelper(const HelperLink::Hello &hello) const;
-    void onSample(quint64 sequence);
+    // A run of a helper that is not started yet, with its signals connected
+    HelperRun *createRun(Target target);
+    void onRunReady(HelperRun *run);
+    void onRunSample(HelperRun *run, quint64 seq);
+    void onRunFailed(HelperRun *run, Failure failure);
     void helperFailed(Failure failure);
     // The host cannot be served: run the helper in the sandbox
     void degrade(Failure failure);
     void giveUp(Failure failure);
-    // Ends whatever runs and invalidates every callback of it
+    // Ends the current helper and invalidates every callback of it
     void teardown();
-    void sendSignal(uint pid, int signal);
+    // The host is tried again beside the sandboxed helper after the next wait of Timing::probeMs
+    void scheduleProbe();
+    void startProbe();
+    void onProbeFailed(Failure failure);
+    // The host answers: its helper takes the place of the sandboxed one
+    void promoteProbe();
+    void cancelProbe();
     void setState(State state);
     void setFailure(Failure failure);
-    QString hostHelperPath() const;
-    QString buildName() const;
-    QStringList serveArguments(bool sandboxed) const;
 
     Config m_config;
     QDBusConnection m_bus{QString()};
@@ -132,18 +134,12 @@ class HostLauncher : public QObject {
     Failure m_failure = Failure::None;
     Target m_target = Target::Native;
     bool m_inFlatpak = false;
-    // Every attempt has its own number; the callbacks of an older one are dropped
-    quint64 m_generation = 0;
-    uint m_pid = 0;
-    bool m_awaitingReply = false;
-    // A HostCommandExited that came before the reply with the PID
-    QHash<uint, uint> m_earlyExits;
-    QPointer<QProcess> m_process;
-    HelperLink *m_link = nullptr;
-    std::optional<HelperLink::Hello> m_hello;
-    QTimer m_helloTimer;
-    QTimer m_watchdog;
+    HelperRun *m_current = nullptr;
+    HelperRun *m_probe = nullptr;
     QTimer m_restartTimer;
+    QTimer m_probeTimer;
+    // The probes made since the host failed
+    int m_probes = 0;
     QElapsedTimer m_clock;
     QList<qint64> m_restarts;
 };

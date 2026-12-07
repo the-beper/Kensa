@@ -16,22 +16,41 @@ include(KDECMakeSettings)
 include(KDECompilerSettings NO_POLICY_SCOPE)
 
 # The minimums are what the KDE runtime 6.11 ships; they rise when a feature needs a newer release
-find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Widgets Quick Qml QuickControls2 DBus Network)
+find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Widgets Quick Qml QuickControls2 DBus Network Protobuf)
 find_package(KF6 6.32 REQUIRED COMPONENTS CoreAddons I18n DBusAddons IconThemes Kirigami)
 qt_standard_project_setup(REQUIRES 6.11)
 # The QML files are flattened with resource aliases, so there is no extra directory whose qmldir the new behaviour of this policy would generate; set after the setup call, which turns on the policies of the Qt it requires
 qt_policy(SET QTP0004 OLD)
 
+# The classes of protocol/kensa.proto (QtProtobuf, from the SDK's protoc and qtprotobufgen), the store that applies samples to a flat row table, and the frame helpers: the helper's contract, which the link to it and the tests share
+qt_add_library(kensa_protocol STATIC
+    src/protocol/Frame.cpp
+    src/protocol/Frame.h
+    src/protocol/SampleStore.cpp
+    src/protocol/SampleStore.h
+    src/protocol/ProtobufApply.cpp
+    src/protocol/ProtobufApply.h
+)
+qt_add_protobuf(kensa_protocol PROTO_FILES protocol/kensa.proto)
+# The schema id, the FNV-1a 64 of the bytes of the schema file, as a constexpr value in a generated header; an edit of the file reconfigures
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/protocol/kensa.proto)
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/protocol/kensa.proto KENSA_PROTO_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," KENSA_PROTO_BYTES "${KENSA_PROTO_HEX}")
+configure_file(src/protocol/SchemaId.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/protocol/SchemaId.h @ONLY)
+target_include_directories(kensa_protocol PUBLIC src ${CMAKE_CURRENT_BINARY_DIR}/generated)
+target_link_libraries(kensa_protocol PUBLIC Qt6::Core Qt6::Protobuf)
+
 # The start and supervision of the helper, which knows nothing of QML
 set(KENSA_HELPER_PATH "/app/libexec/kensa-helper" CACHE STRING "Where the Flatpak installs kensa-helper, as seen in the sandbox")
 qt_add_library(kensa_core STATIC
     src/core/FlatpakInfo.cpp
-    src/core/HelperLink.cpp
+    src/core/HelperClient.cpp
+    src/core/HelperRun.cpp
     src/core/HostCall.cpp
     src/core/HostLauncher.cpp
 )
 target_include_directories(kensa_core PUBLIC src)
-target_link_libraries(kensa_core PUBLIC Qt6::Core Qt6::DBus Qt6::Network)
+target_link_libraries(kensa_core PUBLIC kensa_protocol Qt6::Core Qt6::DBus Qt6::Network)
 target_compile_definitions(kensa_core PRIVATE KENSA_VERSION="${PROJECT_VERSION}" KENSA_HELPER_PATH="${KENSA_HELPER_PATH}")
 
 # The QML module lives in a static library of its own so that the UI tests can import it like the application does
@@ -126,7 +145,7 @@ install(FILES ${KENSA_LICENSE_FILES} DESTINATION ${KDE_INSTALL_DATAROOTDIR}/lice
 
 include(CTest)
 if(BUILD_TESTING)
-    find_package(Qt6 REQUIRED COMPONENTS Test Protobuf)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     # Included by path because CMAKE_MODULE_PATH holds only ECM's directories
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/KensaTests.cmake)
@@ -134,12 +153,18 @@ if(BUILD_TESTING)
     # The fakes of the host start: the session helper's D-Bus interface, and a helper whose behaviour a test chooses
     add_executable(fake_helper tests/fakes/fake_helper.cpp)
     target_compile_definitions(fake_helper PRIVATE KENSA_VERSION="${PROJECT_VERSION}")
+    target_link_libraries(fake_helper PRIVATE kensa_protocol)
     add_library(kensa_fakes STATIC tests/fakes/FakeFlatpakDevelopment.cpp)
     target_include_directories(kensa_fakes PUBLIC tests)
     target_link_libraries(kensa_fakes PUBLIC Qt6::Core Qt6::DBus)
     target_compile_definitions(kensa_fakes INTERFACE KENSA_FAKE_HELPER="$<TARGET_FILE:fake_helper>")
     kensa_add_test(host_launcher DBUS LIBS kensa_core kensa_fakes Qt6::Test)
     add_dependencies(test_host_launcher fake_helper)
+    target_compile_definitions(test_host_launcher PRIVATE KENSA_VERSION="${PROJECT_VERSION}")
+    kensa_add_test(helper_client LIBS kensa_core Qt6::Test)
+    # The helper that cargo built, which build/check.sh names in KENSA_HELPER
+    kensa_add_test(helper_real LIBS kensa_core Qt6::Test)
+    target_compile_definitions(test_helper_real PRIVATE KENSA_VERSION="${PROJECT_VERSION}")
 
     # The UI tests, one executable per area on the shared harness tests/UiHarness.h
     set(ui_test_libs kensa_ui kensa_uiplugin Qt6::Test Qt6::Gui Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Qml KF6::I18n KF6::I18nQml KF6::IconThemes)
@@ -154,24 +179,6 @@ if(BUILD_TESTING)
     endif()
 
     kensa_add_test(qml_text_sources SOURCE_DIR LIBS Qt6::Test)
-
-    # The classes of protocol/kensa.proto (QtProtobuf, from the SDK's protoc and qtprotobufgen) and the store that applies samples to a flat row table; only the tests build it until the app links it, so the Flatpak does not
-    qt_add_library(kensa_protocol STATIC EXCLUDE_FROM_ALL
-        src/protocol/Frame.cpp
-        src/protocol/Frame.h
-        src/protocol/SampleStore.cpp
-        src/protocol/SampleStore.h
-        src/protocol/ProtobufApply.cpp
-        src/protocol/ProtobufApply.h
-    )
-    qt_add_protobuf(kensa_protocol PROTO_FILES protocol/kensa.proto)
-    # The schema id, the FNV-1a 64 of the bytes of the schema file, as a constexpr value in a generated header; an edit of the file reconfigures
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/protocol/kensa.proto)
-    file(READ ${CMAKE_CURRENT_SOURCE_DIR}/protocol/kensa.proto KENSA_PROTO_HEX HEX)
-    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," KENSA_PROTO_BYTES "${KENSA_PROTO_HEX}")
-    configure_file(src/protocol/SchemaId.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/protocol/SchemaId.h @ONLY)
-    target_include_directories(kensa_protocol PUBLIC src ${CMAKE_CURRENT_BINARY_DIR}/generated)
-    target_link_libraries(kensa_protocol PUBLIC Qt6::Core Qt6::Protobuf)
 
     # The protocol: golden frames from protocol/golden, and the decode-plus-diff benchmark
     kensa_add_test(protocol SOURCE_DIR LIBS kensa_protocol Qt6::Test)

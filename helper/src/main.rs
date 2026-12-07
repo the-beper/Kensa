@@ -6,6 +6,7 @@ mod bus;
 
 mod act;
 mod collect;
+mod probe;
 mod serve;
 // The only module with unsafe code
 #[allow(unsafe_code)]
@@ -28,7 +29,7 @@ const VERSION: &str = concat!("kensa-helper ", env!("CARGO_PKG_VERSION"));
 const USAGE: &str = "\
 Usage: kensa-helper --version
        kensa-helper self-test
-       kensa-helper serve [--fd=N] [--build=TEXT] [--host-path=PATH] [--sandboxed]
+       kensa-helper serve [--fd=N] [--host-path=PATH] [--sandboxed]
        kensa-helper act term|kill PID START_TIME
 
 Host helper of the Kensa task manager, started by the app.
@@ -232,7 +233,7 @@ mod tests {
 
     #[test]
     fn anything_else_is_usage() {
-        let cases: [&[&str]; 10] = [
+        let cases: [&[&str]; 11] = [
             &[],
             &[""],
             &["--help"],
@@ -241,6 +242,7 @@ mod tests {
             &["--version", "self-test"],
             &["self-test", "--verbose"],
             &["serve", "--root=/"],
+            &["serve", "--build=abc123"],
             &["act"],
             &["act", "term", "5"],
         ];

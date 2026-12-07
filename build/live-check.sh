@@ -350,7 +350,7 @@ hello_count() { hello_lines "$1" | wc -l | tr -d ' '; }
 read_hello() {
     line=$(hello_lines "$1" | tail -n 1)
     h_pid=$(printf '%s' "$line" | sed -n 's/.*the helper \([0-9][0-9]*\) answers: .*/\1/p')
-    h_version=$(printf '%s' "$line" | sed -n 's/.*answers: version \([^,]*\), build .*/\1/p')
+    h_version=$(printf '%s' "$line" | sed -n 's/.*answers: version \([^,]*\), mode .*/\1/p')
     h_mode=$(printf '%s' "$line" | sed -n 's/.*, mode \([^,]*\), name .*/\1/p')
     h_name=$(printf '%s' "$line" | sed -n 's/.*, name \([^,]*\), own file .*/\1/p')
     h_own=$(printf '%s' "$line" | sed -n 's/.*, own file \([^,]*\), host path .*/\1/p')

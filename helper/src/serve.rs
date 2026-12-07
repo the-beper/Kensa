@@ -1,46 +1,63 @@
 // SPDX-FileCopyrightText: 2026 Kensa contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `serve`: how the helper starts on the host or in the sandbox, and the line protocol it speaks until the protobuf frames replace it
+//! `serve`: how the helper starts on the host or in the sandbox, and the frames it speaks on the socket
 //!
-//! The helper speaks first with one `hello` line of `key=value` pairs. The interface then configures a sample interval, and the helper sends `sample <n>` lines on its own timer, skipping a tick while the previous one is unacknowledged. Any other request is refused with `error NotAllowed`.
+//! Every frame is a 4-byte little-endian length and one `Envelope` (`kensa_helper::frame`). The helper writes `Hello` first, at once. The app then sends `Configure`, and the helper sends a `Sample` on its own timer one interval later and every interval after that, with one sample outstanding at a time: a tick that finds the previous sample unacknowledged sends nothing and counts in `skipped`. Every request is answered with `ERROR_UNSUPPORTED`, since no kind is served yet. A violation (a frame over its cap, a body that does not decode, a `Configure` out of bounds, a request id that does not increase) ends the run with one line on stderr and exit code 1; the end of the stream between two frames ends it with 0
+//!
+//! Three kinds of thread keep the helper from blocking on its peer. The reader decodes frames, checks them, answers requests and hands `Configure` and `Ack` to the sampler; it blocks when the queue of the writer is full, which is the backpressure on a peer that floods requests. The sampler (the calling thread) owns the timer, the credit and the sample builder. The writer is the only code that writes the socket and drains a queue of 8 frames plus one slot for the sample, so frames never interleave and a slow peer never stops the timer
 
+use std::collections::VecDeque;
 use std::ffi::{CStr, OsStr};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::ops::RangeInclusive;
+use std::io::{self, Write};
+use std::net::Shutdown;
 use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::sys;
+use kensa_helper::SCHEMA_ID;
+use kensa_helper::frame::{
+    FrameError, MAX_FRAME_FROM_HELPER, MAX_FRAME_TO_HELPER, encode_frame, read_frame,
+};
+use kensa_helper::limits::{self, MAX_INTERVAL_MS, MIN_INTERVAL_MS};
+use kensa_helper::sample::{ColumnSet, Config, Header, Mode, SampleBuilder, Table};
+use kensa_helper::v1::{self, envelope::Body};
+
+use crate::{probe, sys};
 
 const DEFAULT_FD: RawFd = 3;
 // The helper's own file, which the fd start leaves open
 const OWN_FILE_FD: RawFd = 4;
 const PROCESS_NAME: &CStr = c"kensa-helper";
-const MAX_LINE: usize = 4096;
 const MAX_PATH: usize = 4096;
-const MAX_BUILD: usize = 64;
+const VERSION_MAJOR: u32 = 1;
+const VERSION_MINOR: u32 = 0;
+/// The app reads the first frame before it knows any limit, under this one
+const MAX_HELLO: u32 = 16 * 1024;
+// The app refuses a Hello whose helper_version is longer
+const _: () = assert!(env!("CARGO_PKG_VERSION").len() <= 32);
+/// Frames the writer holds besides the sample
 const QUEUE: usize = 8;
-const INTERVAL_MS: RangeInclusive<u64> = 10..=60_000;
+const MAX_COLUMNS: usize = 32;
+const MAX_LOCALE: usize = 64;
+const IDLE: Duration = Duration::from_secs(3600);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Args {
     fd: RawFd,
-    build: String,
     host_path: Option<PathBuf>,
     sandboxed: bool,
 }
 
-/// Parses `serve [--fd=N] [--build=TEXT] [--host-path=ABSOLUTE PATH] [--sandboxed]`, each option at most once
+/// Parses `serve [--fd=N] [--host-path=ABSOLUTE PATH] [--sandboxed]`, each option at most once
 pub fn parse<S: AsRef<OsStr>>(args: &[S]) -> Option<Args> {
     let mut fd = None;
-    let mut build = None;
     let mut host_path = None;
     let mut sandboxed = false;
     for arg in args {
@@ -51,8 +68,6 @@ pub fn parse<S: AsRef<OsStr>>(args: &[S]) -> Option<Args> {
             }
         } else if let Some(value) = arg.strip_prefix(b"--fd=") {
             set_once(&mut fd, parse_fd(value)?)?;
-        } else if let Some(value) = arg.strip_prefix(b"--build=") {
-            set_once(&mut build, parse_build(value)?)?;
         } else {
             let value = arg.strip_prefix(b"--host-path=")?;
             set_once(&mut host_path, parse_host_path(value)?)?;
@@ -60,7 +75,6 @@ pub fn parse<S: AsRef<OsStr>>(args: &[S]) -> Option<Args> {
     }
     Some(Args {
         fd: fd.unwrap_or(DEFAULT_FD),
-        build: build.unwrap_or_else(|| String::from("unknown")),
         host_path,
         sandboxed,
     })
@@ -90,178 +104,148 @@ fn parse_fd(text: &[u8]) -> Option<RawFd> {
     (fd >= DEFAULT_FD && fd != OWN_FILE_FD).then_some(fd)
 }
 
-fn parse_build(text: &[u8]) -> Option<String> {
-    let valid = !text.is_empty()
-        && text.len() <= MAX_BUILD
-        && text
-            .iter()
-            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'));
-    if valid {
-        String::from_utf8(text.to_vec()).ok()
-    } else {
-        None
-    }
-}
-
 fn parse_host_path(text: &[u8]) -> Option<PathBuf> {
     let valid = text.first() == Some(&b'/') && text.len() <= MAX_PATH;
     valid.then(|| PathBuf::from(OsStr::from_bytes(text)))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OwnFile {
-    Closed,
-    Absent,
-    Failed,
-}
-
-impl OwnFile {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Closed => "closed",
-            Self::Absent => "absent",
-            Self::Failed => "failed",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HostPath {
-    Unchecked,
-    Same,
-    Different,
-    Missing,
-}
-
-impl HostPath {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Unchecked => "unchecked",
-            Self::Same => "same",
-            Self::Different => "different",
-            Self::Missing => "missing",
-        }
-    }
-}
-
 /// Whether the file at `path`, which the interface read from `/.flatpak-info`, is the very file this process runs from: the same device and inode, so that a path left behind by an update is never trusted
-fn host_path_status(path: Option<&Path>, exe: &Path) -> HostPath {
+fn host_path_status(path: Option<&Path>, exe: &Path) -> v1::HostPathCheck {
     let Some(path) = path else {
-        return HostPath::Unchecked;
+        return v1::HostPathCheck::Unchecked;
     };
     let Ok(wanted) = fs::metadata(path) else {
-        return HostPath::Missing;
+        return v1::HostPathCheck::Missing;
     };
     match fs::metadata(exe) {
         Ok(running) if (running.dev(), running.ino()) == (wanted.dev(), wanted.ino()) => {
-            HostPath::Same
+            v1::HostPathCheck::Same
         }
-        _ => HostPath::Different,
+        _ => v1::HostPathCheck::Different,
     }
 }
 
-struct Hello<'a> {
-    version: &'a str,
-    build: &'a str,
-    sandboxed: bool,
-    pid: u32,
-    comm: String,
-    own_file: OwnFile,
-    host_path: HostPath,
+/// What a `Configure` that passed the checks asks for
+struct Settings {
+    interval: Duration,
+    hidden: bool,
+    paused: bool,
+    columns: ColumnSet,
 }
 
-// The name comes back from the kernel, so a failed rename shows as it is; anything that would split the line becomes a question mark
-fn token(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-') {
-                c
-            } else {
-                '?'
-            }
-        })
-        .collect()
-}
-
-fn format_hello(hello: &Hello) -> String {
-    format!(
-        "hello version={} build={} mode={} pid={} comm={} fd4={} host_path={}\n",
-        token(hello.version),
-        token(hello.build),
-        if hello.sandboxed { "sandboxed" } else { "host" },
-        hello.pid,
-        token(&hello.comm),
-        hello.own_file.name(),
-        hello.host_path.name(),
-    )
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Request {
-    Configure(Duration),
-    Ack(u64),
-    NotAllowed,
-}
-
-fn parse_request(line: &[u8]) -> Request {
-    let line = line.strip_suffix(b"\n").unwrap_or(line);
-    let (verb, rest) = line.split_at(line.iter().position(|&b| b == b' ').unwrap_or(line.len()));
-    let rest = rest.strip_prefix(b" ").unwrap_or(rest);
-    match verb {
-        b"configure" => match number(rest) {
-            Some(ms) if INTERVAL_MS.contains(&ms) => Request::Configure(Duration::from_millis(ms)),
-            _ => Request::NotAllowed,
-        },
-        b"ack" => number(rest).map_or(Request::NotAllowed, Request::Ack),
-        _ => Request::NotAllowed,
+// The locale and the order of the columns have no consumer yet; they are checked all the same, since the bounds are part of the contract
+fn check_configure(configure: &v1::Configure) -> Result<Settings, String> {
+    if !(MIN_INTERVAL_MS..=MAX_INTERVAL_MS).contains(&configure.interval_ms) {
+        return Err(format!(
+            "configure: interval of {} ms is outside {MIN_INTERVAL_MS}..={MAX_INTERVAL_MS}",
+            configure.interval_ms
+        ));
     }
-}
-
-enum Event {
-    Line(Vec<u8>),
-    Closed,
-}
-
-enum Line {
-    Complete,
-    Eof,
-    TooLong,
-}
-
-// Reads one line of at most MAX_LINE bytes, so that a peer cannot make the helper allocate without bound
-fn read_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Line> {
-    line.clear();
-    let read = reader
-        .by_ref()
-        .take(MAX_LINE as u64 + 1)
-        .read_until(b'\n', line)?;
-    Ok(if read == 0 {
-        Line::Eof
-    } else if line.ends_with(b"\n") {
-        Line::Complete
-    } else if line.len() > MAX_LINE {
-        Line::TooLong
-    } else {
-        Line::Eof
+    let profile = v1::Profile::try_from(configure.profile)
+        .map_err(|_| format!("configure: unknown profile {}", configure.profile))?;
+    if configure.process_columns.len() > MAX_COLUMNS {
+        return Err(format!(
+            "configure: {} columns, at most {MAX_COLUMNS}",
+            configure.process_columns.len()
+        ));
+    }
+    let locale_ok = configure.locale.len() <= MAX_LOCALE
+        && configure
+            .locale
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'@' | b'-'));
+    if !locale_ok {
+        return Err(String::from(
+            "configure: the locale is not a POSIX locale name",
+        ));
+    }
+    Ok(Settings {
+        interval: Duration::from_millis(u64::from(configure.interval_ms)),
+        hidden: profile == v1::Profile::Hidden,
+        paused: configure.paused,
+        columns: ColumnSet::from_configure(&configure.process_columns),
     })
 }
 
-fn read_requests(stream: UnixStream, events: mpsc::SyncSender<Event>) {
-    let mut reader = BufReader::new(stream);
-    let mut line = Vec::new();
-    loop {
-        let event = match read_line(&mut reader, &mut line) {
-            Ok(Line::Complete) => Event::Line(std::mem::take(&mut line)),
-            Ok(Line::TooLong) => {
-                complain("a request line is over the cap");
-                Event::Closed
-            }
-            Ok(Line::Eof) | Err(_) => Event::Closed,
-        };
-        let closed = matches!(event, Event::Closed);
-        if events.send(event).is_err() || closed {
-            return;
+/// What the reader and the writer tell the sampler
+enum Input {
+    Configure(Settings),
+    Ack(u64),
+    /// The run is over: the peer closed the socket (`Ok`) or the reason it must end
+    Ended(Result<(), String>),
+}
+
+#[derive(Default)]
+struct Waiting {
+    replies: VecDeque<Vec<u8>>,
+    sample: Option<Vec<u8>>,
+    closed: bool,
+}
+
+/// The frames that wait for the writer: up to `QUEUE` of them besides one slot for the sample, which the sampler fills without ever waiting
+#[derive(Default)]
+struct Outbox {
+    waiting: Mutex<Waiting>,
+    to_writer: Condvar,
+    to_pushers: Condvar,
+}
+
+impl Outbox {
+    // A poisoned lock cannot happen with panic = "abort"; the data is fine either way
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Queues a frame, waiting while `QUEUE` frames are queued; false once the outbox is closed
+    fn push(&self, frame: Vec<u8>) -> bool {
+        let mut waiting = self
+            .to_pushers
+            .wait_while(self.lock(), |w| w.replies.len() >= QUEUE && !w.closed)
+            .unwrap_or_else(PoisonError::into_inner);
+        if waiting.closed {
+            return false;
         }
+        waiting.replies.push_back(frame);
+        self.to_writer.notify_one();
+        true
+    }
+
+    /// Puts the sample in its slot, which the credit keeps free; false once the outbox is closed
+    fn put_sample(&self, frame: Vec<u8>) -> bool {
+        let mut waiting = self.lock();
+        if waiting.closed {
+            return false;
+        }
+        waiting.sample = Some(frame);
+        self.to_writer.notify_one();
+        true
+    }
+
+    /// The next frame for the writer, the sample first; `None` once the outbox is closed
+    fn next(&self) -> Option<Vec<u8>> {
+        let mut waiting = self.lock();
+        loop {
+            if waiting.closed {
+                return None;
+            }
+            if let Some(frame) = waiting.sample.take() {
+                return Some(frame);
+            }
+            if let Some(frame) = waiting.replies.pop_front() {
+                self.to_pushers.notify_one();
+                return Some(frame);
+            }
+            waiting = self
+                .to_writer
+                .wait(waiting)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn close(&self) {
+        self.lock().closed = true;
+        self.to_writer.notify_all();
+        self.to_pushers.notify_all();
     }
 }
 
@@ -273,45 +257,204 @@ fn gone(error: &io::Error) -> bool {
     )
 }
 
-/// Says hello, then answers requests and sends samples until the peer closes the socket
-fn session(stream: UnixStream, hello: &str) -> io::Result<()> {
-    let mut out = stream.try_clone()?;
-    // A full queue stops the reader, so a peer that floods requests while the helper is blocked on a write fills its own socket buffer and nothing grows here
-    let (events, requests) = mpsc::sync_channel(QUEUE);
+fn frame_of(body: Body) -> Result<Vec<u8>, String> {
+    encode_frame(&v1::Envelope { body: Some(body) }, MAX_FRAME_FROM_HELPER)
+        .map_err(|error| format!("cannot encode a frame: {error}"))
+}
+
+// No kind of request is served yet, and a request the helper cannot serve is not a violation
+fn unsupported(id: u32) -> Body {
+    Body::Reply(v1::Reply {
+        id,
+        error: v1::Error::Unsupported.into(),
+        ..v1::Reply::default()
+    })
+}
+
+fn read_frames(
+    mut stream: UnixStream,
+    outbox: &Outbox,
+    input: &SyncSender<Input>,
+) -> Result<(), String> {
+    let mut last_id = 0_u32;
+    loop {
+        let envelope = match read_frame(&mut stream, MAX_FRAME_TO_HELPER) {
+            Ok(Some(envelope)) => envelope,
+            Ok(None) => return Ok(()),
+            Err(FrameError::Io(error)) if gone(&error) => return Ok(()),
+            Err(FrameError::Io(error)) => return Err(format!("socket error: {error}")),
+            Err(error) => return Err(error.to_string()),
+        };
+        match envelope.body {
+            Some(Body::Configure(configure)) => {
+                let settings = check_configure(&configure)?;
+                if input.send(Input::Configure(settings)).is_err() {
+                    return Ok(());
+                }
+            }
+            Some(Body::Ack(ack)) => {
+                if input.send(Input::Ack(ack.seq)).is_err() {
+                    return Ok(());
+                }
+            }
+            Some(Body::Request(request)) => {
+                if request.id <= last_id {
+                    return Err(format!(
+                        "request id {} does not increase past {last_id}",
+                        request.id
+                    ));
+                }
+                last_id = request.id;
+                if !outbox.push(frame_of(unsupported(request.id))?) {
+                    return Ok(());
+                }
+            }
+            // An envelope without a body, or with one that only the helper sends
+            Some(Body::Hello(_) | Body::Sample(_) | Body::Reply(_) | Body::Event(_)) | None => {}
+        }
+    }
+}
+
+fn write_frames(mut stream: UnixStream, outbox: &Outbox, input: &SyncSender<Input>) {
+    while let Some(frame) = outbox.next() {
+        if let Err(error) = stream.write_all(&frame) {
+            let end = if gone(&error) {
+                Ok(())
+            } else {
+                Err(format!("socket error: {error}"))
+            };
+            // Told before the close, so that the reader that notices the close cannot report first
+            let _ = input.send(Input::Ended(end));
+            outbox.close();
+            return;
+        }
+    }
+}
+
+fn thread_error(error: io::Error) -> String {
+    format!("cannot start a thread: {error}")
+}
+
+/// Says hello, then answers requests and sends samples until the peer closes the socket or breaks the protocol; `scan` reads the host for a sample of the given mode and is not called while paused
+fn session(
+    stream: UnixStream,
+    hello: v1::Hello,
+    scan: impl FnMut(Mode) -> Table,
+) -> Result<(), String> {
+    let (sandboxed, own_uid) = hello
+        .capabilities
+        .as_ref()
+        .map_or((false, 0), |caps| (caps.sandboxed, caps.euid));
+    let first = encode_frame(
+        &v1::Envelope {
+            body: Some(Body::Hello(hello)),
+        },
+        MAX_HELLO,
+    )
+    .map_err(|error| format!("cannot encode hello: {error}"))?;
+    let clone = |stream: &UnixStream| {
+        stream
+            .try_clone()
+            .map_err(|error| format!("cannot use the socket: {error}"))
+    };
+    let (for_writer, control) = (clone(&stream)?, clone(&stream)?);
+    let outbox = Arc::new(Outbox::default());
+    outbox.push(first);
+    let (input, events) = mpsc::sync_channel(QUEUE);
+    thread::Builder::new()
+        .name(String::from("writer"))
+        .spawn({
+            let (outbox, input) = (Arc::clone(&outbox), input.clone());
+            move || write_frames(for_writer, &outbox, &input)
+        })
+        .map_err(thread_error)?;
     thread::Builder::new()
         .name(String::from("reader"))
-        .spawn(move || read_requests(stream, events))?;
-    out.write_all(hello.as_bytes())?;
-    let mut interval = None;
-    let mut next_sample = None;
-    let mut sequence = 0_u64;
-    let mut unacked = None;
+        .spawn({
+            let (outbox, input) = (Arc::clone(&outbox), input);
+            move || {
+                let end = read_frames(stream, &outbox, &input);
+                let _ = input.send(Input::Ended(end));
+            }
+        })
+        .map_err(thread_error)?;
+    let end = sample_loop(&events, &outbox, sandboxed, own_uid, scan);
+    outbox.close();
+    // Wakes the reader and the writer if they wait on the socket
+    let _ = control.shutdown(Shutdown::Both);
+    end
+}
+
+fn sample_loop(
+    events: &Receiver<Input>,
+    outbox: &Outbox,
+    sandboxed: bool,
+    own_uid: u32,
+    mut scan: impl FnMut(Mode) -> Table,
+) -> Result<(), String> {
+    let mut builder = SampleBuilder::default();
+    let mut settings: Option<Settings> = None;
+    let mut next_tick: Option<Instant> = None;
+    let mut seq = 0_u64;
+    let mut unacked: Option<u64> = None;
+    let mut skipped = 0_u32;
     loop {
-        let wait = next_sample.map_or(Duration::from_secs(3600), |at: Instant| {
-            at.saturating_duration_since(Instant::now())
-        });
-        match requests.recv_timeout(wait) {
-            Ok(Event::Line(line)) => match parse_request(&line) {
-                Request::Configure(every) => {
-                    interval = Some(every);
-                    next_sample = Some(Instant::now() + every);
+        let wait = next_tick.map_or(IDLE, |at| at.saturating_duration_since(Instant::now()));
+        match events.recv_timeout(wait) {
+            Ok(Input::Configure(new)) => {
+                if settings.as_ref().map(|old| old.interval) != Some(new.interval) {
+                    next_tick = Some(Instant::now() + new.interval);
                 }
-                Request::Ack(number) => {
-                    if unacked == Some(number) {
-                        unacked = None;
-                    }
+                settings = Some(new);
+            }
+            Ok(Input::Ack(acked)) => {
+                if unacked == Some(acked) {
+                    unacked = None;
                 }
-                Request::NotAllowed => out.write_all(b"error NotAllowed\n")?,
-            },
-            Ok(Event::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if let Some(every) = interval {
-                    if unacked.is_none() {
-                        sequence += 1;
-                        writeln!(out, "sample {sequence}")?;
-                        unacked = Some(sequence);
-                    }
-                    next_sample = Some(Instant::now() + every);
+            }
+            Ok(Input::Ended(end)) => return end,
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(RecvTimeoutError::Timeout) => {
+                let Some(current) = &settings else {
+                    continue;
+                };
+                let started = Instant::now();
+                next_tick = Some(started + current.interval);
+                if unacked.is_some() {
+                    skipped = skipped.saturating_add(1);
+                    continue;
+                }
+                let mode = if current.paused {
+                    Mode::Paused
+                } else if sandboxed || current.hidden {
+                    Mode::Hidden
+                } else {
+                    Mode::Foreground
+                };
+                let monotonic_ns = sys::monotonic_ns()
+                    .map_err(|error| format!("cannot read the clock: {error}"))?;
+                let table = if mode == Mode::Paused {
+                    Table::default()
+                } else {
+                    scan(mode)
+                };
+                seq += 1;
+                let config = Config {
+                    mode,
+                    columns: current.columns,
+                    own_uid,
+                };
+                let header = Header {
+                    seq,
+                    monotonic_ns,
+                    skipped,
+                };
+                let built = builder.build(header, &table, &config);
+                let frame = builder.finish(built, MAX_FRAME_FROM_HELPER);
+                // A closed outbox means the writer has failed, which the next event reports
+                if outbox.put_sample(frame) {
+                    unacked = Some(seq);
+                    skipped = 0;
                 }
             }
         }
@@ -324,9 +467,9 @@ fn complain(message: &str) {
 
 pub fn run(args: Args) -> u8 {
     let own_file = match sys::close_inherited(OWN_FILE_FD) {
-        Ok(()) => OwnFile::Closed,
-        Err(error) if error.raw_os_error() == Some(sys::EBADF) => OwnFile::Absent,
-        Err(_) => OwnFile::Failed,
+        Ok(()) => v1::OwnFile::Closed,
+        Err(error) if error.raw_os_error() == Some(sys::EBADF) => v1::OwnFile::Absent,
+        Err(_) => v1::OwnFile::Failed,
     };
     // The name is checked through the hello, which reads it back
     let _ = sys::set_process_name(PROCESS_NAME);
@@ -337,22 +480,23 @@ pub fn run(args: Args) -> u8 {
             return crate::EXIT_FAILURE;
         }
     };
-    let hello = format_hello(&Hello {
-        version: env!("CARGO_PKG_VERSION"),
-        build: &args.build,
-        sandboxed: args.sandboxed,
+    let hello = v1::Hello {
+        version_major: VERSION_MAJOR,
+        version_minor: VERSION_MINOR,
+        helper_version: env!("CARGO_PKG_VERSION").to_owned(),
+        schema_id: SCHEMA_ID,
+        limits: Some(limits::announced()),
+        capabilities: Some(probe::capabilities(args.sandboxed)),
         pid: std::process::id(),
-        comm: fs::read_to_string("/proc/self/comm")
-            .map(|name| name.trim_end().to_owned())
-            .unwrap_or_else(|_| String::from("unknown")),
-        own_file,
-        host_path: host_path_status(args.host_path.as_deref(), Path::new("/proc/self/exe")),
-    });
-    match session(stream, &hello) {
+        process_name: probe::process_name(),
+        own_file: own_file.into(),
+        host_path_check: host_path_status(args.host_path.as_deref(), Path::new("/proc/self/exe"))
+            .into(),
+    };
+    match session(stream, hello, |_| Table::default()) {
         Ok(()) => crate::EXIT_OK,
-        Err(error) if gone(&error) => crate::EXIT_OK,
-        Err(error) => {
-            complain(&format!("socket error: {error}"));
+        Err(reason) => {
+            complain(&reason);
             crate::EXIT_FAILURE
         }
     }
@@ -361,54 +505,20 @@ pub fn run(args: Args) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kensa_helper::frame::write_frame;
+    use kensa_helper::sample::Process;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    // The same line is in tests/test_host_launcher.cpp: the two sides of the contract parse and print this one text
-    const GOLDEN_HELLO: &str = "hello version=0.0.1 build=abc123 mode=host pid=4242 comm=kensa-helper fd4=closed host_path=same\n";
-
-    #[test]
-    fn the_hello_line_is_the_golden_one() {
-        let hello = Hello {
-            version: "0.0.1",
-            build: "abc123",
-            sandboxed: false,
-            pid: 4242,
-            comm: String::from("kensa-helper"),
-            own_file: OwnFile::Closed,
-            host_path: HostPath::Same,
-        };
-        assert_eq!(format_hello(&hello), GOLDEN_HELLO);
-    }
-
-    #[test]
-    fn a_name_cannot_split_the_hello_line() {
-        let hello = Hello {
-            version: "0.0.1",
-            build: "a b",
-            sandboxed: true,
-            pid: 1,
-            comm: String::from("x\ny=z"),
-            own_file: OwnFile::Absent,
-            host_path: HostPath::Missing,
-        };
-        assert_eq!(
-            format_hello(&hello),
-            "hello version=0.0.1 build=a?b mode=sandboxed pid=1 comm=x?y?z fd4=absent host_path=missing\n"
-        );
-    }
+    const WAIT: Duration = Duration::from_secs(10);
+    const FAST: u32 = MIN_INTERVAL_MS;
 
     #[test]
     fn serve_options_parse_once_each() {
-        let parsed = parse(&[
-            "--fd=7",
-            "--build=1a2b-3c",
-            "--host-path=/home/u/helper",
-            "--sandboxed",
-        ]);
+        let parsed = parse(&["--fd=7", "--host-path=/home/u/helper", "--sandboxed"]);
         assert_eq!(
             parsed,
             Some(Args {
                 fd: 7,
-                build: String::from("1a2b-3c"),
                 host_path: Some(PathBuf::from("/home/u/helper")),
                 sandboxed: true,
             })
@@ -418,7 +528,6 @@ mod tests {
             defaults,
             Some(Args {
                 fd: 3,
-                build: String::from("unknown"),
                 host_path: None,
                 sandboxed: false,
             })
@@ -427,7 +536,7 @@ mod tests {
 
     #[test]
     fn serve_refuses_what_is_not_in_its_grammar() {
-        let cases: [&[&str]; 18] = [
+        let cases: [&[&str]; 17] = [
             &["--fd"],
             &["--fd="],
             &["--fd=2"],
@@ -436,9 +545,8 @@ mod tests {
             &["--fd=5x"],
             &["--fd=99999999999"],
             &["--fd=5", "--fd=6"],
-            &["--build="],
-            &["--build=a b"],
-            &["--build=a/b"],
+            &["--build"],
+            &["--build=abc123"],
             &["--host-path=relative/helper"],
             &["--host-path="],
             &["--sandboxed", "--sandboxed"],
@@ -450,62 +558,8 @@ mod tests {
         for args in cases {
             assert_eq!(parse(args), None, "{args:?}");
         }
-        let long_build = format!("--build={}", "a".repeat(MAX_BUILD + 1));
-        assert_eq!(parse(&[long_build]), None);
         let non_utf8 = OsStr::from_bytes(b"--host-path=/a\xff");
         assert!(parse(&[non_utf8]).is_some());
-    }
-
-    #[test]
-    fn requests_are_a_closed_set() {
-        assert_eq!(
-            parse_request(b"configure 250\n"),
-            Request::Configure(Duration::from_millis(250))
-        );
-        assert_eq!(parse_request(b"ack 7\n"), Request::Ack(7));
-        let refused: [&[u8]; 11] = [
-            b"",
-            b"\n",
-            b"configure\n",
-            b"configure 9\n",
-            b"configure 60001\n",
-            b"configure +100\n",
-            b"configure 100 200\n",
-            b"ack x\n",
-            b"exec sh\n",
-            b"echo a\n",
-            b" ack 1\n",
-        ];
-        for line in refused {
-            assert_eq!(parse_request(line), Request::NotAllowed, "{line:?}");
-        }
-    }
-
-    #[test]
-    fn a_line_is_read_within_its_cap() {
-        let mut line = Vec::new();
-        let mut reader = io::Cursor::new(b"one\ntwo".to_vec());
-        assert!(matches!(
-            read_line(&mut reader, &mut line),
-            Ok(Line::Complete)
-        ));
-        assert_eq!(line, b"one\n");
-        // A last line without its newline is the end of the stream
-        assert!(matches!(read_line(&mut reader, &mut line), Ok(Line::Eof)));
-
-        let mut longest = vec![b'a'; MAX_LINE];
-        longest.push(b'\n');
-        let mut reader = io::Cursor::new(longest);
-        assert!(matches!(
-            read_line(&mut reader, &mut line),
-            Ok(Line::Complete)
-        ));
-        let mut reader = io::Cursor::new(vec![b'a'; MAX_LINE * 3]);
-        assert!(matches!(
-            read_line(&mut reader, &mut line),
-            Ok(Line::TooLong)
-        ));
-        assert!(line.len() <= MAX_LINE + 1);
     }
 
     #[test]
@@ -517,48 +571,433 @@ mod tests {
         fs::write(&two, b"x").unwrap();
         let _ = fs::remove_file(&link);
         fs::hard_link(&one, &link).unwrap();
-        assert_eq!(host_path_status(None, &one), HostPath::Unchecked);
-        assert_eq!(host_path_status(Some(&one), &one), HostPath::Same);
-        assert_eq!(host_path_status(Some(&link), &one), HostPath::Same);
-        assert_eq!(host_path_status(Some(&two), &one), HostPath::Different);
+        assert_eq!(host_path_status(None, &one), v1::HostPathCheck::Unchecked);
+        assert_eq!(host_path_status(Some(&one), &one), v1::HostPathCheck::Same);
+        assert_eq!(host_path_status(Some(&link), &one), v1::HostPathCheck::Same);
+        assert_eq!(
+            host_path_status(Some(&two), &one),
+            v1::HostPathCheck::Different
+        );
         assert_eq!(
             host_path_status(Some(&dir.join("gone")), &one),
-            HostPath::Missing
+            v1::HostPathCheck::Missing
         );
         assert_eq!(
             host_path_status(Some(&one), &dir.join("gone")),
-            HostPath::Different
+            v1::HostPathCheck::Different
         );
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[test]
-    fn a_session_samples_until_acknowledged_and_ends_with_the_socket() {
+    fn test_hello(sandboxed: bool) -> v1::Hello {
+        v1::Hello {
+            version_major: VERSION_MAJOR,
+            version_minor: VERSION_MINOR,
+            helper_version: String::from("0.0.1"),
+            schema_id: SCHEMA_ID,
+            limits: Some(limits::announced()),
+            capabilities: Some(v1::Capabilities {
+                sandboxed,
+                euid: 1000,
+                ..v1::Capabilities::default()
+            }),
+            pid: 4242,
+            process_name: b"kensa-helper".to_vec(),
+            own_file: v1::OwnFile::Closed.into(),
+            host_path_check: v1::HostPathCheck::Unchecked.into(),
+        }
+    }
+
+    fn configure(interval_ms: u32) -> v1::Configure {
+        v1::Configure {
+            interval_ms,
+            ..v1::Configure::default()
+        }
+    }
+
+    fn no_scan(_: Mode) -> Table {
+        Table::default()
+    }
+
+    /// The app's end of a session over a socket pair
+    struct Peer {
+        stream: UnixStream,
+    }
+
+    impl Peer {
+        fn send(&mut self, body: Body) {
+            let envelope = v1::Envelope { body: Some(body) };
+            write_frame(&mut self.stream, &envelope, MAX_FRAME_TO_HELPER).unwrap();
+        }
+
+        fn recv(&mut self) -> Body {
+            let envelope = read_frame(&mut self.stream, MAX_FRAME_FROM_HELPER).unwrap();
+            envelope.unwrap().body.unwrap()
+        }
+
+        fn reply(&mut self) -> v1::Reply {
+            match self.recv() {
+                Body::Reply(reply) => reply,
+                other => panic!("not a reply: {other:?}"),
+            }
+        }
+
+        fn sample(&mut self) -> v1::Sample {
+            match self.recv() {
+                Body::Sample(sample) => sample,
+                other => panic!("not a sample: {other:?}"),
+            }
+        }
+
+        fn ack(&mut self, seq: u64) {
+            self.send(Body::Ack(v1::Ack { seq }));
+        }
+
+        /// Whether nothing arrives within `wait`
+        fn silent_for(&mut self, wait: Duration) -> bool {
+            self.stream.set_read_timeout(Some(wait)).unwrap();
+            let outcome = read_frame(&mut self.stream, MAX_FRAME_FROM_HELPER);
+            self.stream.set_read_timeout(Some(WAIT)).unwrap();
+            matches!(
+                outcome,
+                Err(FrameError::Io(ref error))
+                    if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+            )
+        }
+    }
+
+    type Worker = thread::JoinHandle<Result<(), String>>;
+
+    fn start(hello: v1::Hello, scan: impl FnMut(Mode) -> Table + Send + 'static) -> (Peer, Worker) {
         let (mine, theirs) = UnixStream::pair().unwrap();
-        let worker = thread::spawn(move || session(theirs, "hello test\n"));
-        let mut reader = BufReader::new(mine.try_clone().unwrap());
-        let mut writer = mine;
-        let next = |reader: &mut BufReader<UnixStream>| {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            line
-        };
-        assert_eq!(next(&mut reader), "hello test\n");
-        writer.write_all(b"configure 20\nbogus\n").unwrap();
-        assert_eq!(next(&mut reader), "error NotAllowed\n");
-        assert_eq!(next(&mut reader), "sample 1\n");
-        // No acknowledgement: the helper skips its ticks and sends nothing more
-        reader
-            .get_ref()
-            .set_read_timeout(Some(Duration::from_millis(200)))
+        mine.set_read_timeout(Some(WAIT)).unwrap();
+        let worker = thread::spawn(move || session(theirs, hello, scan));
+        (Peer { stream: mine }, worker)
+    }
+
+    /// Starts a session and reads its `Hello`
+    fn start_ready(
+        sandboxed: bool,
+        scan: impl FnMut(Mode) -> Table + Send + 'static,
+    ) -> (Peer, Worker) {
+        let (mut peer, worker) = start(test_hello(sandboxed), scan);
+        assert!(matches!(peer.recv(), Body::Hello(_)));
+        (peer, worker)
+    }
+
+    fn end_clean(peer: Peer, worker: Worker) {
+        drop(peer);
+        assert_eq!(worker.join().unwrap(), Ok(()));
+    }
+
+    #[test]
+    fn hello_is_first_and_under_its_bound() {
+        let mut hello = test_hello(false);
+        hello.helper_version = "v".repeat(32);
+        hello.process_name = vec![b'n'; 16];
+        if let Some(caps) = hello.capabilities.as_mut() {
+            caps.kernel_release = vec![b'k'; 256];
+        }
+        let (mut peer, worker) = start(hello.clone(), no_scan);
+        // Read under the bound the app applies to its first frame
+        let first = read_frame(&mut peer.stream, MAX_HELLO).unwrap().unwrap();
+        assert_eq!(first.body, Some(Body::Hello(hello)));
+        assert!(peer.silent_for(Duration::from_millis(200)));
+        end_clean(peer, worker);
+
+        let mut too_big = test_hello(false);
+        if let Some(caps) = too_big.capabilities.as_mut() {
+            caps.kernel_release = vec![b'k'; MAX_HELLO as usize];
+        }
+        let (_peer, worker) = start(too_big, no_scan);
+        assert!(worker.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn configure_out_of_bounds_ends_the_run() {
+        let bad = [
+            configure(FAST - 1),
+            configure(MAX_INTERVAL_MS + 1),
+            configure(0),
+            v1::Configure {
+                profile: 7,
+                ..configure(1000)
+            },
+            v1::Configure {
+                process_columns: vec![1; MAX_COLUMNS + 1],
+                ..configure(1000)
+            },
+            v1::Configure {
+                locale: "a".repeat(MAX_LOCALE + 1),
+                ..configure(1000)
+            },
+            v1::Configure {
+                locale: String::from("it IT"),
+                ..configure(1000)
+            },
+            v1::Configure {
+                locale: String::from("it_IT\n"),
+                ..configure(1000)
+            },
+        ];
+        for case in bad {
+            let (mut peer, worker) = start_ready(false, no_scan);
+            peer.send(Body::Configure(case.clone()));
+            let reason = worker.join().unwrap().unwrap_err();
+            assert!(reason.starts_with("configure: "), "{case:?}: {reason}");
+        }
+        // The edges of every bound are fine
+        let (mut peer, worker) = start_ready(false, no_scan);
+        peer.send(Body::Configure(v1::Configure {
+            process_columns: vec![99; MAX_COLUMNS],
+            locale: "it_IT.UTF-8@euro-".repeat(4)[..MAX_LOCALE].to_owned(),
+            ..configure(MAX_INTERVAL_MS)
+        }));
+        peer.send(Body::Configure(configure(FAST)));
+        assert_eq!(peer.sample().seq, 1);
+        end_clean(peer, worker);
+    }
+
+    #[test]
+    fn request_ids_must_increase() {
+        let request = |id| Body::Request(v1::Request { id, body: None });
+        let (mut peer, worker) = start_ready(false, no_scan);
+        // Gaps are allowed
+        for id in [1, 2, 7] {
+            peer.send(request(id));
+            assert_eq!(peer.reply().id, id);
+        }
+        peer.send(request(7));
+        let reason = worker.join().unwrap().unwrap_err();
+        assert!(reason.starts_with("request id 7 "), "{reason}");
+
+        let (mut peer, worker) = start_ready(false, no_scan);
+        peer.send(request(0));
+        assert!(worker.join().unwrap().is_err());
+
+        let (mut peer, worker) = start_ready(false, no_scan);
+        peer.send(request(5));
+        assert_eq!(peer.reply().id, 5);
+        peer.send(request(4));
+        assert!(worker.join().unwrap().is_err());
+    }
+
+    fn every_request() -> Vec<v1::request::Body> {
+        use v1::request::Body as R;
+        vec![
+            R::SignalProcesses(v1::SignalProcesses::default()),
+            R::WatchUnits(v1::WatchUnits::default()),
+            R::UnitAction(v1::UnitAction::default()),
+            R::ListMounts(v1::ListMounts::default()),
+            R::LookupUser(v1::LookupUser { uid: 1000 }),
+            R::Capture(v1::Capture::default()),
+            R::GetIcon(v1::GetIcon { app_slot: 1 }),
+        ]
+    }
+
+    /// Sends every kind of request, one without a body and some envelopes that the helper ignores, and checks that each request is answered with `UNSUPPORTED` and nothing else
+    fn assert_requests_are_unsupported(peer: &mut Peer) {
+        let mut id = 0;
+        let bodies = every_request()
+            .into_iter()
+            .map(Some)
+            .chain(std::iter::once(None));
+        for body in bodies {
+            id += 1;
+            peer.send(Body::Request(v1::Request { id, body }));
+            let reply = peer.reply();
+            assert_eq!((reply.id, reply.error), (id, v1::Error::Unsupported as i32));
+            assert_eq!(reply.body, None);
+        }
+        // The app never sends these, and an envelope without a body is nothing
+        peer.send(Body::Hello(v1::Hello::default()));
+        peer.send(Body::Sample(v1::Sample::default()));
+        peer.send(Body::Reply(v1::Reply::default()));
+        peer.send(Body::Event(v1::Event::default()));
+        write_frame(
+            &mut peer.stream,
+            &v1::Envelope { body: None },
+            MAX_FRAME_TO_HELPER,
+        )
+        .unwrap();
+        peer.send(Body::Request(v1::Request {
+            id: id + 1,
+            body: None,
+        }));
+        assert_eq!(peer.reply().id, id + 1);
+    }
+
+    #[test]
+    fn an_unknown_request_is_unsupported_and_the_link_stays() {
+        let (mut peer, worker) = start_ready(false, no_scan);
+        assert_requests_are_unsupported(&mut peer);
+        // Sampling goes on after them
+        peer.send(Body::Configure(configure(FAST)));
+        assert_eq!(peer.sample().seq, 1);
+        end_clean(peer, worker);
+    }
+
+    #[test]
+    fn a_sample_waits_for_its_ack() {
+        let (mut peer, worker) = start_ready(false, no_scan);
+        peer.send(Body::Configure(configure(FAST)));
+        let first = peer.sample();
+        assert_eq!((first.seq, first.skipped), (1, 0));
+        // Eight ticks pass without a frame, and an ack of another seq changes nothing
+        assert!(peer.silent_for(Duration::from_millis(u64::from(FAST) * 8)));
+        peer.ack(99);
+        assert!(peer.silent_for(Duration::from_millis(u64::from(FAST) * 3)));
+        peer.ack(first.seq);
+        let second = peer.sample();
+        assert_eq!(second.seq, 2);
+        assert!(second.skipped >= 3, "{}", second.skipped);
+        assert!(second.monotonic_ns > first.monotonic_ns);
+        peer.ack(second.seq);
+        assert_eq!(peer.sample().seq, 3);
+        end_clean(peer, worker);
+    }
+
+    #[test]
+    fn a_new_interval_reschedules_the_next_sample() {
+        let (mut peer, worker) = start_ready(false, no_scan);
+        peer.send(Body::Configure(configure(MAX_INTERVAL_MS)));
+        assert!(peer.silent_for(Duration::from_millis(u64::from(FAST) * 3)));
+        peer.send(Body::Configure(configure(FAST)));
+        assert_eq!(peer.sample().seq, 1);
+        end_clean(peer, worker);
+    }
+
+    #[test]
+    fn paused_sends_headers_and_reads_nothing() {
+        let modes = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&modes);
+        let (mut peer, worker) = start_ready(false, move |mode| {
+            recorded.lock().unwrap().push(mode);
+            Table::default()
+        });
+        peer.send(Body::Configure(v1::Configure {
+            paused: true,
+            ..configure(FAST)
+        }));
+        for seq in 1..=3 {
+            let sample = peer.sample();
+            assert_eq!(sample.seq, seq);
+            assert_eq!(
+                v1::Sample {
+                    seq: 0,
+                    monotonic_ns: 0,
+                    skipped: 0,
+                    ..sample
+                },
+                v1::Sample::default()
+            );
+            peer.ack(seq);
+        }
+        assert!(modes.lock().unwrap().is_empty());
+        peer.send(Body::Configure(configure(FAST)));
+        for seq in 4..=8 {
+            peer.sample();
+            peer.ack(seq);
+        }
+        assert_eq!(modes.lock().unwrap().last(), Some(&Mode::Foreground));
+        end_clean(peer, worker);
+    }
+
+    fn one_process() -> Table {
+        Table {
+            processes: vec![Process {
+                pid: 5,
+                start_time: 105,
+                ppid: 1,
+                uid: 1000,
+                comm: b"x".to_vec(),
+                ..Process::default()
+            }],
+            ..Table::default()
+        }
+    }
+
+    #[test]
+    fn the_hidden_profile_has_no_process_part() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let (mut peer, worker) = start_ready(false, move |mode| {
+            assert_eq!(mode, Mode::Hidden);
+            counted.fetch_add(1, Ordering::SeqCst);
+            one_process()
+        });
+        peer.send(Body::Configure(v1::Configure {
+            profile: v1::Profile::Hidden.into(),
+            ..configure(FAST)
+        }));
+        let sample = peer.sample();
+        assert_eq!(
+            sample.added.len() + sample.users.len() + sample.apps.len(),
+            0
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        end_clean(peer, worker);
+    }
+
+    #[test]
+    fn sandboxed_mode_has_no_process_part_and_refuses_host_requests() {
+        // The same host data goes through a foreground session as the control
+        let (mut peer, worker) = start_ready(false, |_| one_process());
+        peer.send(Body::Configure(configure(FAST)));
+        assert_eq!(peer.sample().added.len(), 1);
+        end_clean(peer, worker);
+
+        let modes = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&modes);
+        let (mut peer, worker) = start_ready(true, move |mode| {
+            recorded.lock().unwrap().push(mode);
+            one_process()
+        });
+        assert_requests_are_unsupported(&mut peer);
+        peer.send(Body::Configure(configure(FAST)));
+        for seq in 1..=2 {
+            let sample = peer.sample();
+            assert_eq!(sample.seq, seq);
+            assert_eq!(
+                sample.added.len() + sample.users.len() + sample.apps.len(),
+                0
+            );
+            peer.ack(seq);
+        }
+        assert!(
+            modes
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|&mode| mode == Mode::Hidden)
+        );
+        end_clean(peer, worker);
+    }
+
+    #[test]
+    fn a_frame_over_the_cap_a_cut_frame_and_garbage_end_the_run() {
+        let (mut peer, worker) = start_ready(false, no_scan);
+        peer.stream
+            .write_all(&(MAX_FRAME_TO_HELPER + 1).to_le_bytes())
             .unwrap();
-        let mut silent = String::new();
-        assert!(reader.read_line(&mut silent).is_err(), "{silent:?}");
-        reader.get_ref().set_read_timeout(None).unwrap();
-        writer.write_all(b"ack 1\n").unwrap();
-        assert_eq!(next(&mut reader), "sample 2\n");
-        drop(writer);
-        drop(reader);
-        assert!(worker.join().unwrap().is_ok());
+        assert!(worker.join().unwrap().is_err());
+
+        let (mut peer, worker) = start_ready(false, no_scan);
+        peer.stream.write_all(&[9, 0, 0, 0, 0x2a]).unwrap();
+        peer.stream.shutdown(Shutdown::Write).unwrap();
+        assert!(worker.join().unwrap().is_err());
+
+        // A field that claims more bytes than the frame holds
+        let (mut peer, worker) = start_ready(false, no_scan);
+        peer.stream.write_all(&[2, 0, 0, 0, 0x1a, 0x7f]).unwrap();
+        assert!(worker.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn a_closed_peer_is_a_clean_end_even_with_a_sample_waiting() {
+        let (mut peer, worker) = start_ready(false, no_scan);
+        peer.send(Body::Configure(configure(FAST)));
+        peer.sample();
+        end_clean(peer, worker);
     }
 }

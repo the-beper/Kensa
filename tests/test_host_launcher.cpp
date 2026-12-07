@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Kensa contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The start and supervision of the helper against a fake of the Flatpak session helper (tests/fakes), and the line protocol of the link. The fake helper's modes are in tests/fakes/fake_helper.cpp
+// The start and supervision of the helper against a fake of the Flatpak session helper (tests/fakes). The fake helper's modes are in tests/fakes/fake_helper.cpp
 #include "core/FlatpakInfo.h"
-#include "core/HelperLink.h"
 #include "core/HostCall.h"
 #include "core/HostLauncher.h"
 #include "fakes/HostFixture.h"
+#include "protocol/SampleStore.h"
+#include "protocol/SchemaId.h"
 
 #include <QDBusConnectionInterface>
 #include <QElapsedTimer>
@@ -19,13 +20,10 @@ using host::scaledMs;
 using host::waitForState;
 using State = HostLauncher::State;
 using Failure = HostLauncher::Failure;
+using OwnFile = kensa::v1::OwnFileGadget::OwnFile;
+using HostPathCheck = kensa::v1::HostPathCheckGadget::HostPathCheck;
 
 namespace {
-// The line the Rust side prints for the same fields (helper/src/serve.rs, the golden hello)
-const QByteArray goldenHello =
-    "hello version=0.0.1 build=abc123 mode=host pid=4242 comm=kensa-helper fd4=closed "
-    "host_path=same\n";
-
 // The longest pause of the event loop while the test waits: a call that blocks the GUI thread shows here
 struct StallMeter {
     StallMeter()
@@ -49,45 +47,6 @@ class TestHostLauncher : public QObject {
     Q_OBJECT
 
   private Q_SLOTS:
-    void theHelloLineOfTheHelperParses()
-    {
-        const std::optional<HelperLink::Hello> hello = HelperLink::parseHello(goldenHello);
-        QVERIFY(hello);
-        QCOMPARE(hello->version, QStringLiteral("0.0.1"));
-        QCOMPARE(hello->build, QStringLiteral("abc123"));
-        QCOMPARE(hello->mode, QStringLiteral("host"));
-        QCOMPARE(hello->pid, qint64(4242));
-        QCOMPARE(hello->name, QStringLiteral("kensa-helper"));
-        QCOMPARE(hello->ownFile, QStringLiteral("closed"));
-        QCOMPARE(hello->hostPath, QStringLiteral("same"));
-        // A key the app does not know is skipped, so a newer helper stays readable
-        QVERIFY(HelperLink::parseHello(goldenHello.trimmed() + " extra=1\n"));
-    }
-
-    void aLineThatIsNotAHelloIsRefused_data()
-    {
-        QTest::addColumn<QByteArray>("line");
-        QTest::newRow("empty") << QByteArray("\n");
-        QTest::newRow("another word") << QByteArray("sample 1\n");
-        QTest::newRow("no keys") << QByteArray("hello nonsense\n");
-        QTest::newRow("no pid") << QByteArray(
-            "hello version=1 build=b mode=host comm=kensa-helper\n");
-        QTest::newRow("pid zero") << QByteArray(
-            "hello version=1 build=b mode=host pid=0 comm=kensa-helper\n");
-        QTest::newRow("pid text") << QByteArray(
-            "hello version=1 build=b mode=host pid=x comm=kensa-helper\n");
-        QTest::newRow("mode other")
-            << QByteArray("hello version=1 build=b mode=root pid=5 comm=kensa-helper\n");
-        QTest::newRow("empty value")
-            << QByteArray("hello version= build=b mode=host pid=5 comm=kensa-helper\n");
-    }
-
-    void aLineThatIsNotAHelloIsRefused()
-    {
-        QFETCH(QByteArray, line);
-        QVERIFY(!HelperLink::parseHello(line));
-    }
-
     void theInstanceGroupOfFlatpakInfoIsRead()
     {
         host::Fixture fixture;
@@ -111,15 +70,16 @@ class TestHostLauncher : public QObject {
         QCOMPARE(launcher.failure(), Failure::None);
         QVERIFY(!launcher.canRetry());
 
-        const std::optional<HelperLink::Hello> hello = launcher.hello();
+        const std::optional<kensa::v1::Hello> hello = launcher.hello();
         QVERIFY(hello);
-        QCOMPARE(hello->mode, QStringLiteral("host"));
+        QVERIFY(!hello->capabilities().sandboxed());
+        QCOMPARE(hello->schemaId(), kensa::SchemaId);
+        QCOMPARE(hello->helperVersion(), QStringLiteral(KENSA_VERSION));
         // The exec went through /proc/self/fd/4: the process names itself and has closed that file
-        QCOMPARE(hello->name, QStringLiteral("kensa-helper"));
-        QCOMPARE(hello->ownFile, QStringLiteral("closed"));
-        QCOMPARE(hello->hostPath, QStringLiteral("same"));
-        QCOMPARE(hello->build, QStringLiteral("abc123"));
-        QCOMPARE(qint64(launcher.hostPid()), hello->pid);
+        QCOMPARE(hello->processName(), QByteArray("kensa-helper"));
+        QVERIFY(hello->ownFile() == OwnFile::OWN_FILE_CLOSED);
+        QVERIFY(hello->hostPathCheck() == HostPathCheck::HOST_PATH_CHECK_SAME);
+        QCOMPARE(launcher.hostPid(), hello->pid());
 
         const QList<FakeFlatpakDevelopment::Call> calls = fixture.fake->calls();
         QCOMPARE(calls.size(), 1);
@@ -127,7 +87,6 @@ class TestHostLauncher : public QObject {
         QCOMPARE(call.argv.value(0), QStringLiteral("/proc/self/fd/4"));
         QCOMPARE(call.argv.mid(1),
                  QStringList({QStringLiteral("serve"), QStringLiteral("--fd=3"),
-                              QStringLiteral("--build=abc123"),
                               QStringLiteral("--host-path=") + fixture.hostHelperPath()}));
         QCOMPARE(call.descriptors, QList<uint>({3, 4}));
         QCOMPARE(call.flags, HostCall::WatchBus);
@@ -159,7 +118,7 @@ class TestHostLauncher : public QObject {
         // The host helper is gone, and a new try would start the same file
         QVERIFY(!launcher.canRetry());
         QCOMPARE(fixture.fake->calls().size(), 1);
-        QCOMPARE(launcher.hello()->mode, QStringLiteral("sandboxed"));
+        QVERIFY(launcher.hello()->capabilities().sandboxed());
         // The helper on the host was killed
         QTRY_COMPARE_WITH_TIMEOUT(fixture.fake->running(), 0, scaledMs(5000));
     }
@@ -177,10 +136,10 @@ class TestHostLauncher : public QObject {
         QCOMPARE(launcher.failure(), Failure::NoGrant);
         // A retry cannot help: an override applies from the next start of the app
         QVERIFY(!launcher.canRetry());
-        const std::optional<HelperLink::Hello> hello = launcher.hello();
+        const std::optional<kensa::v1::Hello> hello = launcher.hello();
         QVERIFY(hello);
-        QCOMPARE(hello->mode, QStringLiteral("sandboxed"));
-        QCOMPARE(hello->ownFile, QStringLiteral("absent"));
+        QVERIFY(hello->capabilities().sandboxed());
+        QVERIFY(hello->ownFile() == OwnFile::OWN_FILE_ABSENT);
         QCOMPARE(fixture.fake->calls().size(), 1);
     }
 
@@ -195,7 +154,7 @@ class TestHostLauncher : public QObject {
         launcher.start();
         QVERIFY(waitForState(launcher, State::Sandboxed));
         QCOMPARE(launcher.failure(), Failure::NoGrant);
-        QCOMPARE(launcher.hello()->mode, QStringLiteral("sandboxed"));
+        QVERIFY(launcher.hello()->capabilities().sandboxed());
     }
 
     void aRefusedStartThroughTheFileFallsBackToTheAppPath()
@@ -213,8 +172,8 @@ class TestHostLauncher : public QObject {
         QCOMPARE(calls.at(1).argv.value(0), fixture.hostHelperPath());
         QCOMPARE(calls.at(1).descriptors, QList<uint>({3}));
         // No file of its own to close, and the path the app gave is the file it runs
-        QCOMPARE(launcher.hello()->ownFile, QStringLiteral("absent"));
-        QCOMPARE(launcher.hello()->hostPath, QStringLiteral("same"));
+        QVERIFY(launcher.hello()->ownFile() == OwnFile::OWN_FILE_ABSENT);
+        QVERIFY(launcher.hello()->hostPathCheck() == HostPathCheck::HOST_PATH_CHECK_SAME);
     }
 
     void aSpawnErrorOnBothStartsLeavesTheSandboxUntilARetry()
@@ -267,7 +226,7 @@ class TestHostLauncher : public QObject {
         QVERIFY(waitForState(launcher, State::Unavailable));
         QCOMPARE(launcher.failure(), Failure::NoHelper);
         QVERIFY(launcher.canRetry());
-        QVERIFY(!launcher.link());
+        QVERIFY(!launcher.hello());
     }
 
     void aHelperThatNeverSaysHelloIsKilledAndStartedAgain()
@@ -301,10 +260,34 @@ class TestHostLauncher : public QObject {
         QCOMPARE(fixture.fake->calls().size(), 2);
     }
 
-    void aLineWithoutAnEndEndsTheLinkAndTheHelperStartsAgain()
+    void aFrameThatNeverEndsIsKilledAndTheHelperStartsAgain()
     {
         host::Fixture fixture;
         fixture.helperModes("flood", "normal", 1);
+        QVERIFY(fixture.fake->registerService());
+        HostLauncher launcher(fixture.config());
+        launcher.start();
+        // The first helper said hello before its broken frame, so the state passes Host on the way
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.fake->calls().size(), 2, scaledMs(8000));
+        QVERIFY(waitForState(launcher, State::Host));
+    }
+
+    void aLengthAboveTheCapEndsTheLinkAndTheHelperStartsAgain()
+    {
+        host::Fixture fixture;
+        fixture.helperModes("oversized", "normal", 1);
+        QVERIFY(fixture.fake->registerService());
+        HostLauncher launcher(fixture.config());
+        launcher.start();
+        // The first helper said hello before its broken frame, so the state passes Host on the way
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.fake->calls().size(), 2, scaledMs(8000));
+        QVERIFY(waitForState(launcher, State::Host));
+    }
+
+    void aSampleBeforeTheHelloEndsTheLinkAndTheHelperStartsAgain()
+    {
+        host::Fixture fixture;
+        fixture.helperModes("sample-first", "normal", 1);
         QVERIFY(fixture.fake->registerService());
         HostLauncher launcher(fixture.config());
         launcher.start();
@@ -334,8 +317,11 @@ class TestHostLauncher : public QObject {
         QElapsedTimer clock;
         clock.start();
         qint64 lastSample = 0;
-        QObject::connect(&launcher, &HostLauncher::sampleReceived,
-                         [&] { lastSample = clock.elapsed(); });
+        // Only the samples of the helper that was killed count
+        QObject::connect(&launcher, &HostLauncher::sampleApplied, [&] {
+            if (fixture.fake->signalCalls().isEmpty())
+                lastSample = clock.elapsed();
+        });
         launcher.start();
         QVERIFY(waitForState(launcher, State::Host));
         QTRY_COMPARE_WITH_TIMEOUT(fixture.fake->signalCalls().size(), 1, scaledMs(8000));
@@ -349,7 +335,7 @@ class TestHostLauncher : public QObject {
                  qPrintable(QString::number(killed - lastSample)));
         QCOMPARE(fixture.fake->signalCalls().constFirst().signal, int(SIGKILL));
         // A new helper answers and samples again
-        QSignalSpy samples(&launcher, &HostLauncher::sampleReceived);
+        QSignalSpy samples(&launcher, &HostLauncher::sampleApplied);
         QTRY_COMPARE_WITH_TIMEOUT(fixture.fake->calls().size(), 2, scaledMs(5000));
         QVERIFY(waitForState(launcher, State::Host));
         QVERIFY(samples.wait(scaledMs(5000)));
@@ -393,6 +379,55 @@ class TestHostLauncher : public QObject {
         QCOMPARE(launcher.failure(), Failure::None);
         QCOMPARE(fixture.fake->calls().size(), 1);
         QCOMPARE(fixture.fake->running(), 1);
+        // Without the call's reply the PID of the Hello stands in for it
+        QVERIFY(launcher.hostPid() != 0);
+        QCOMPARE(launcher.hostPid(), launcher.hello()->pid());
+    }
+
+    void aHelperWhoseCallFailedAfterItsHelloIsStillKilledAtTheEnd()
+    {
+        host::Fixture fixture;
+        fixture.fake->failAfterStart(QStringLiteral("org.freedesktop.DBus.Error.NoReply"),
+                                     scaledMs(800));
+        QVERIFY(fixture.fake->registerService());
+        auto launcher = std::make_unique<HostLauncher>(fixture.config());
+        launcher->start();
+        QVERIFY(waitForState(*launcher, State::Host));
+        // The call has failed by now, and the run keeps the helper it started
+        QTest::qWait(scaledMs(1500));
+        const uint pid = launcher->hostPid();
+        QCOMPARE(pid, launcher->hello()->pid());
+        launcher.reset();
+        QTRY_VERIFY_WITH_TIMEOUT(
+            [&] {
+                const QList<FakeFlatpakDevelopment::SignalCall> calls = fixture.fake->signalCalls();
+                return std::any_of(calls.cbegin(), calls.cend(), [pid](const auto &call) {
+                    return call.pid == pid && call.signal == SIGKILL && call.accepted;
+                });
+            }(),
+            scaledMs(5000));
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.fake->running(), 0, scaledMs(5000));
+    }
+
+    void aProbeThatFindsTheGrantGoneStopsProbing()
+    {
+        host::Fixture fixture;
+        fixture.helperModes("exit-early");
+        QVERIFY(fixture.fake->registerService());
+        HostLauncher::Config config = fixture.config();
+        config.timing.probeMs = {scaledMs(1000)};
+        HostLauncher launcher(config);
+        launcher.start();
+        QVERIFY(waitForState(launcher, State::Sandboxed));
+        QCOMPARE(launcher.failure(), Failure::Exited);
+        fixture.fake->failWith(QStringLiteral("org.freedesktop.DBus.Error.ServiceUnknown"),
+                               QStringLiteral("unknown"));
+        QTRY_COMPARE_WITH_TIMEOUT(launcher.failure(), Failure::NoGrant, scaledMs(8000));
+        QCOMPARE(launcher.state(), State::Sandboxed);
+        QVERIFY(!launcher.canRetry());
+        const qsizetype calls = fixture.fake->calls().size();
+        QTest::qWait(scaledMs(2500));
+        QCOMPARE(fixture.fake->calls().size(), calls);
     }
 
     void theEventLoopKeepsRunningWhileAHelperHangsAndIsKilled()
@@ -429,9 +464,9 @@ class TestHostLauncher : public QObject {
         launcher.start();
         QVERIFY(waitForState(launcher, State::Host));
         QCOMPARE(launcher.failure(), Failure::None);
-        QCOMPARE(launcher.hello()->mode, QStringLiteral("host"));
-        QCOMPARE(launcher.hello()->ownFile, QStringLiteral("absent"));
-        QCOMPARE(launcher.hello()->hostPath, QStringLiteral("unchecked"));
+        QVERIFY(!launcher.hello()->capabilities().sandboxed());
+        QVERIFY(launcher.hello()->ownFile() == OwnFile::OWN_FILE_ABSENT);
+        QVERIFY(launcher.hello()->hostPathCheck() == HostPathCheck::HOST_PATH_CHECK_UNCHECKED);
         QCOMPARE(launcher.hostPid(), 0u);
     }
 
@@ -457,6 +492,178 @@ class TestHostLauncher : public QObject {
         launcher.retry();
         QVERIFY(waitForState(launcher, State::Host));
         QCOMPARE(launcher.failure(), Failure::None);
+    }
+
+    void aHelperWithAnotherSchemaOnTheHostIsNotUsed_data()
+    {
+        QTest::addColumn<QByteArray>("mode");
+        QTest::newRow("another schema id") << QByteArray("wrong-schema");
+        QTest::newRow("another protocol") << QByteArray("wrong-major");
+    }
+
+    void aHelperWithAnotherSchemaOnTheHostIsNotUsed()
+    {
+        QFETCH(QByteArray, mode);
+        host::Fixture fixture;
+        fixture.helperModes(mode.constData());
+        QVERIFY(fixture.fake->registerService());
+        HostLauncher launcher(fixture.config());
+        launcher.start();
+        QVERIFY(waitForState(launcher, State::Sandboxed));
+        QCOMPARE(launcher.failure(), Failure::VersionMismatch);
+        QVERIFY(!launcher.canRetry());
+        QCOMPARE(fixture.fake->calls().size(), 1);
+        QVERIFY(launcher.hello()->capabilities().sandboxed());
+        // The helper on the host was killed
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.fake->running(), 0, scaledMs(5000));
+    }
+
+    void aLocalHelperWithAnotherSchemaLeavesNoHelper()
+    {
+        host::Fixture fixture;
+        fixture.helperModes("wrong-schema");
+        HostLauncher launcher(fixture.nativeConfig());
+        launcher.start();
+        QVERIFY(waitForState(launcher, State::Unavailable));
+        QCOMPARE(launcher.failure(), Failure::NoHelper);
+        QVERIFY(launcher.canRetry());
+        QVERIFY(!launcher.hello());
+    }
+
+    void aPausedHelperIsNotKilledByTheWatchdog()
+    {
+        host::Fixture fixture;
+        QVERIFY(fixture.fake->registerService());
+        const HostLauncher::Config config = fixture.config();
+        HostLauncher launcher(config);
+        QSignalSpy samples(&launcher, &HostLauncher::sampleApplied);
+        launcher.start();
+        QVERIFY(waitForState(launcher, State::Host));
+        // The launcher has no call to pause the helper yet, and a paused helper sends what the fake always sends: the header of a sample once per interval, each one acknowledged. Ten silence limits of them keep the one helper
+        const int wanted = 10 * config.timing.silenceIntervals;
+        QTRY_VERIFY_WITH_TIMEOUT(samples.count() >= wanted, scaledMs(20000));
+        QCOMPARE(launcher.state(), State::Host);
+        QCOMPARE(launcher.failure(), Failure::None);
+        QCOMPARE(fixture.fake->calls().size(), 1);
+        for (int i = 0; i < wanted; ++i)
+            QCOMPARE(samples.at(i).at(0).toULongLong(), quint64(i + 1));
+    }
+
+    void theWatchdogCountsFromTheAck()
+    {
+        host::Fixture fixture;
+        fixture.helperModes("hang", "normal", 1);
+        QVERIFY(fixture.fake->registerService());
+        const HostLauncher::Config config = fixture.config();
+        HostLauncher launcher(config);
+        QElapsedTimer clock;
+        clock.start();
+        qint64 lastApplied = 0;
+        QObject::connect(&launcher, &HostLauncher::sampleApplied, [&] {
+            if (fixture.fake->signalCalls().isEmpty())
+                lastApplied = clock.elapsed();
+        });
+        launcher.start();
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.fake->signalCalls().size(), 1, scaledMs(8000));
+        const qint64 killed = clock.elapsed();
+        const int silence = config.timing.silenceIntervals * config.timing.intervalMs;
+        // A sample is acknowledged once the GUI thread applied it, and the watchdog starts again with that Ack: the kill comes a whole silence limit after the last applied sample
+        QVERIFY2(lastApplied > 0, "the helper sent no sample before it stopped");
+        QVERIFY2(killed - lastApplied >= silence - 10,
+                 qPrintable(QString::number(killed - lastApplied)));
+        QVERIFY2(killed - lastApplied <= silence + scaledMs(400),
+                 qPrintable(QString::number(killed - lastApplied)));
+    }
+
+    void aDegradedLauncherProbesTheHostAndSwitchesAfterAnAcknowledgedSample()
+    {
+        host::Fixture fixture;
+        // Five starts on the host fail, the probe is the sixth
+        fixture.helperModes("exit-early", "normal", 5);
+        QVERIFY(fixture.fake->registerService());
+        HostLauncher::Config config = fixture.config();
+        config.timing.probeMs = {scaledMs(300)};
+        HostLauncher launcher(config);
+        launcher.start();
+        QVERIFY(waitForState(launcher, State::Sandboxed));
+        QCOMPARE(launcher.failure(), Failure::Exited);
+        QVERIFY(launcher.canRetry());
+        const quint32 sandboxPid = launcher.hello()->pid();
+
+        QSignalSpy applied(&launcher, &HostLauncher::sampleApplied);
+        QVERIFY(waitForState(launcher, State::Host));
+        QCOMPARE(launcher.failure(), Failure::None);
+        QVERIFY(!launcher.canRetry());
+        QCOMPARE(fixture.fake->calls().size(), 6);
+        QVERIFY(!launcher.hello()->capabilities().sandboxed());
+        QCOMPARE(launcher.hostPid(), launcher.hello()->pid());
+        // The switch came with the first sample of the probe, which its store holds
+        QVERIFY(launcher.store().update().seq >= 1);
+
+        // Data keeps flowing, from the new helper, and the one in the sandbox is gone
+        const int seen = applied.count();
+        QTRY_VERIFY_WITH_TIMEOUT(applied.count() >= seen + 3, scaledMs(8000));
+        QTRY_VERIFY_WITH_TIMEOUT(::kill(pid_t(sandboxPid), 0) != 0, scaledMs(8000));
+        // No probe follows
+        QTest::qWait(config.timing.probeMs.constFirst() * 2);
+        QCOMPARE(fixture.fake->calls().size(), 6);
+    }
+
+    void aFailedProbeKeepsTheSandboxedHelperRunning()
+    {
+        host::Fixture fixture;
+        // Every start on the host fails, the probes included
+        fixture.helperModes("exit-early");
+        QVERIFY(fixture.fake->registerService());
+        HostLauncher::Config config = fixture.config();
+        config.timing.probeMs = {scaledMs(150)};
+        HostLauncher launcher(config);
+        launcher.start();
+        QVERIFY(waitForState(launcher, State::Sandboxed));
+
+        QSignalSpy applied(&launcher, &HostLauncher::sampleApplied);
+        // Two probes, the second one made after the first failed
+        QTRY_VERIFY_WITH_TIMEOUT(fixture.fake->calls().size() >= 7, scaledMs(8000));
+        const int seen = applied.count();
+        QTRY_VERIFY_WITH_TIMEOUT(applied.count() >= seen + 3, scaledMs(8000));
+        QCOMPARE(launcher.state(), State::Sandboxed);
+        QCOMPARE(launcher.failure(), Failure::Exited);
+        QVERIFY(launcher.canRetry());
+        QVERIFY(launcher.hello()->capabilities().sandboxed());
+    }
+
+    void noGrantAndVersionMismatchAreNeverProbed_data()
+    {
+        QTest::addColumn<bool>("withoutGrant");
+        QTest::addColumn<Failure>("expected");
+        QTest::newRow("no grant") << true << Failure::NoGrant;
+        QTest::newRow("another schema") << false << Failure::VersionMismatch;
+    }
+
+    void noGrantAndVersionMismatchAreNeverProbed()
+    {
+        QFETCH(bool, withoutGrant);
+        QFETCH(Failure, expected);
+        host::Fixture fixture;
+        if (withoutGrant) {
+            fixture.fake->failWith(QStringLiteral("org.freedesktop.DBus.Error.ServiceUnknown"),
+                                   QStringLiteral("The name org.freedesktop.Flatpak is not known"));
+        } else {
+            fixture.helperModes("wrong-schema");
+        }
+        QVERIFY(fixture.fake->registerService());
+        HostLauncher::Config config = fixture.config();
+        config.timing.probeMs = {scaledMs(50)};
+        HostLauncher launcher(config);
+        launcher.start();
+        QVERIFY(waitForState(launcher, State::Sandboxed));
+        QCOMPARE(launcher.failure(), expected);
+        const int calls = fixture.fake->calls().size();
+        // A probe would have started a helper on the host many times over by now
+        QTest::qWait(scaledMs(600));
+        QCOMPARE(fixture.fake->calls().size(), calls);
+        QCOMPARE(launcher.state(), State::Sandboxed);
+        QCOMPARE(launcher.failure(), expected);
     }
 };
 

@@ -14,7 +14,7 @@ class SampleStore;
 // Applies a decoded Sample to the store; false, with the store untouched, when SampleStore::apply refuses it
 bool applySample(SampleStore &store, const v1::Sample &sample);
 
-// Whether the entries of an Envelope's repeated fields, the bytes of its packed arrays, its singular messages and its unknown fields are within the limits of the store, counted on the wire as protobuf reads it and before any object is made; every field of a Sample has a bound, and every body of the Envelope but the Sample is refused until the client decodes it
+// Whether the entries of an Envelope's repeated fields, the bytes of its packed arrays, its singular messages and its unknown fields are within the limits of the store, counted on the wire as protobuf reads it and before any object is made; every field of a Sample, a Hello and a Reply has a bound, and every other body of the Envelope is refused until the client decodes it; a Reply has only its id and its error, since no request is served yet
 bool withinLimits(QByteArrayView envelope);
 
 // The QtProtobuf path of the helper link: bytes of an Envelope in, the diff in the store out
