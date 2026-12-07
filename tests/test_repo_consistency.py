@@ -35,6 +35,13 @@ def heading_anchors(text: str) -> set[str]:
     return anchors
 
 
+def project_version() -> str:
+    versions = re.findall(r"(?m)^project\(kensa VERSION ([0-9]+\.[0-9]+\.[0-9]+)\b", content("CMakeLists.txt"))
+    if len(versions) != 1:
+        raise AssertionError(f"CMakeLists.txt has {len(versions)} project(kensa VERSION ...) lines")
+    return versions[0]
+
+
 def containerfile_arg(name: str) -> str:
     values = re.findall(rf"(?m)^ARG {name}=(\S+)$", content("build/Containerfile"))
     if len(values) != 1:
@@ -151,9 +158,7 @@ class RepoConsistency(unittest.TestCase):
 
     def test_cmake_the_helper_and_the_metainfo_carry_one_version(self) -> None:
         versions = {}
-        project = re.findall(r"(?m)^project\(kensa VERSION ([0-9]+\.[0-9]+\.[0-9]+)\b", content("CMakeLists.txt"))
-        self.assertEqual(len(project), 1)
-        versions["CMakeLists.txt"] = project[0]
+        versions["CMakeLists.txt"] = project_version()
         versions["helper/Cargo.toml"] = tomllib.loads(content("helper/Cargo.toml"))["package"]["version"]
         locked = [package["version"] for package in tomllib.loads(content("Cargo.lock"))["package"] if package["name"] == "kensa-helper"]
         self.assertEqual(len(locked), 1)
@@ -162,6 +167,11 @@ class RepoConsistency(unittest.TestCase):
         self.assertTrue(releases, "the metainfo has no release")
         versions["the newest metainfo release"] = releases[0].get("version")
         self.assertEqual(len(set(versions.values())), 1, versions)
+
+    def test_the_released_schema_is_committed_from_the_first_release_on(self) -> None:
+        """The field gate passes for want of a baseline while protocol/released.proto is missing, so from 0.1.0 on the file that `check_fields.py --freeze` writes at the tag must be there."""
+        if not project_version().startswith("0.0."):
+            self.assertTrue((ROOT / "protocol/released.proto").is_file(), "protocol/released.proto is missing: run protocol/check_fields.py --freeze at the release tag")
 
     def test_the_manifest_installs_the_helper_where_the_smoke_test_looks(self) -> None:
         manifest = content(MANIFEST)

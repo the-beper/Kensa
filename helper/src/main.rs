@@ -6,6 +6,10 @@ mod bus;
 
 mod act;
 mod collect;
+// Each crate root uses a part of the test noise
+#[cfg(test)]
+#[allow(dead_code)]
+mod noise;
 mod probe;
 mod serve;
 // The only module with unsafe code

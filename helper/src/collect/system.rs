@@ -251,6 +251,7 @@ fn count_pids(proc_dir: &Path) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::noise::{Noise, assemble, fuzz_rounds};
 
     fn cpu(line: &str) -> CpuTimes {
         parse_cpu(line.as_bytes()).unwrap()
@@ -545,5 +546,170 @@ mod tests {
                 ..v1::System::default()
             }
         );
+    }
+
+    /// What `scaled` must give for a token of at most 15 digits; `None` for a longer one, which saturates
+    fn scaled_oracle(token: &[u8], decimals: usize) -> Option<u64> {
+        let (whole, fraction) = match token.iter().position(|&b| b == b'.') {
+            Some(dot) => (&token[..dot], &token[dot + 1..]),
+            None => (token, &token[..0]),
+        };
+        let plain = whole.iter().chain(fraction).all(u8::is_ascii_digit)
+            && !(whole.is_empty() && fraction.is_empty());
+        if !plain {
+            return Some(0);
+        }
+        if whole.len() + fraction.len() > 15 {
+            return None;
+        }
+        let digit = |b: &u8| u64::from(b - b'0');
+        let mut value = whole.iter().fold(0_u64, |value, b| value * 10 + digit(b));
+        for at in 0..decimals {
+            value = value * 10 + fraction.get(at).map_or(0, digit);
+        }
+        Some(value + u64::from(fraction.get(decimals).is_some_and(|&b| b >= b'5')))
+    }
+
+    #[test]
+    fn random_bytes_never_panic_the_system_parsers() {
+        const ANY: &[&[u8]] = &[
+            b"cpu",
+            b"cpu0",
+            b"MemTotal:",
+            b"MemAvailable:",
+            b"Zswap:",
+            b"kB",
+            b"0",
+            b"1",
+            b"1234567890",
+            b"99999999999999999999",
+            b".",
+            b"/",
+            b":",
+            b"-",
+            b"+",
+            b" ",
+            b"  ",
+            b"\t",
+            b"\n",
+            b"\n",
+            b"\0",
+        ];
+        const HEADS: &[&[u8]] = &[b"cpu", b"cpu", b"cpu0", b"CPU", b"", b"cp", b"cpu1"];
+        const SEPARATORS: &[&[u8]] = &[b" ", b"  ", b"\t"];
+        let mut noise = Noise(0x3c6e_f372_fe94_f82b);
+        for round in 0..fuzz_rounds(20_000) {
+            // Plain and broken decimals against an independent computation
+            let token = noise.token(b"00112233445566778899..+-x", 20);
+            for decimals in [2, 3] {
+                if let Some(expected) = scaled_oracle(&token, decimals) {
+                    assert_eq!(
+                        scaled(&token, decimals),
+                        expected,
+                        "round {round}: {token:?}"
+                    );
+                }
+            }
+            let _ = scaled(&token, 0);
+
+            let (part, total) = (
+                noise.draw() << noise.below(34),
+                noise.draw() << noise.below(34),
+            );
+            let rate = permille(part, total);
+            assert!(rate <= 1000);
+            assert!(total != 0 || rate == 0);
+            assert!(total == 0 || part < total || rate == 1000);
+
+            // The `cpu` line: the first token decides, and the counters are what parses
+            let head = noise.pick(HEADS);
+            let mut line = head.to_vec();
+            let mut counters = Vec::new();
+            for _ in 0..noise.below(12) {
+                let counter = noise.token(b"0123456789x", 22);
+                line.extend_from_slice(noise.pick(SEPARATORS));
+                line.extend_from_slice(&counter);
+                counters.push(counter);
+            }
+            let first = line
+                .split(u8::is_ascii_whitespace)
+                .find(|token| !token.is_empty());
+            match parse_cpu(&line) {
+                None => assert_ne!(first, Some(b"cpu".as_slice()), "{line:?}"),
+                Some(times) => {
+                    assert_eq!(first, Some(b"cpu".as_slice()));
+                    let wanted: Vec<u64> = counters
+                        .iter()
+                        .filter(|counter| !counter.is_empty())
+                        .map(|counter| parse_num::<u64>(counter))
+                        .chain(std::iter::repeat(0))
+                        .take(8)
+                        .collect();
+                    assert_eq!(times.0.as_slice(), wanted.as_slice(), "{line:?}");
+                    assert!(times.busy() <= times.total() && times.kernel() <= times.total());
+                    let later = CpuTimes([noise.draw(); 8]);
+                    let delta = later.since(&times);
+                    assert!(
+                        delta
+                            .0
+                            .iter()
+                            .zip(later.0)
+                            .all(|(delta, now)| *delta <= now)
+                    );
+                }
+            }
+            let _ = parse_cpu(&assemble(&mut noise, ANY, 12));
+
+            // meminfo: the last line of a key decides
+            let mut meminfo = assemble(&mut noise, ANY, 16);
+            let total_kib = noise.draw() * noise.draw();
+            meminfo.extend_from_slice(format!("\nMemTotal:   {total_kib} kB\n").as_bytes());
+            assert_eq!(parse_meminfo(&meminfo).total_kib, total_kib);
+            let _ = parse_meminfo(&assemble(&mut noise, ANY, 16));
+
+            // loadavg and uptime in the form the kernel writes them
+            let load = |noise: &mut Noise| (noise.below(100_000), noise.below(100));
+            let (l1, l5, l15) = (load(&mut noise), load(&mut noise), load(&mut noise));
+            let (running, threads) = (noise.below(1000), noise.below(100_000));
+            let text = format!(
+                "{}.{:02} {}.{:02} {}.{:02} {running}/{threads} {}\n",
+                l1.0,
+                l1.1,
+                l5.0,
+                l5.1,
+                l15.0,
+                l15.1,
+                noise.below(4_000_000)
+            );
+            let mut system = v1::System::default();
+            parse_loadavg(text.as_bytes(), &mut system);
+            assert_eq!(
+                (system.load1_centi, system.load5_centi, system.load15_centi),
+                (
+                    (l1.0 * 100 + l1.1) as u32,
+                    (l5.0 * 100 + l5.1) as u32,
+                    (l15.0 * 100 + l15.1) as u32
+                )
+            );
+            assert_eq!(
+                (system.threads_running, system.threads_total),
+                (running as u32, threads as u32)
+            );
+            let mut system = v1::System::default();
+            parse_loadavg(&assemble(&mut noise, ANY, 12), &mut system);
+            parse_loadavg(&noise.bytes(60), &mut system);
+
+            let up = format!("{}.{:02} {}.{:02}\n", l1.0, l1.1, l5.0, l5.1);
+            assert_eq!(
+                parse_uptime_ms(up.as_bytes()),
+                (l1.0 * 1000 + l1.1 * 10) as u64
+            );
+            let _ = parse_uptime_ms(&assemble(&mut noise, ANY, 12));
+
+            let handles = noise.draw() * noise.draw();
+            let file_nr = format!("{handles}\t0\t{}\n", u64::MAX);
+            assert_eq!(parse_file_handles(file_nr.as_bytes()), handles);
+            let _ = parse_file_handles(&assemble(&mut noise, ANY, 12));
+        }
     }
 }

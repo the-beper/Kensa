@@ -176,6 +176,7 @@ fn read_up_to(input: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::noise::{Noise, fuzz_rounds};
     use crate::v1::{Ack, envelope::Body};
 
     fn ack(seq: u64) -> Envelope {
@@ -325,15 +326,9 @@ mod tests {
 
     #[test]
     fn garbage_is_an_error_and_never_a_panic() {
-        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
-        for round in 0..2000_u32 {
-            let mut body = Vec::new();
-            for _ in 0..(round % 64) {
-                state = state
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1_442_695_040_888_963_407);
-                body.push((state >> 56) as u8);
-            }
+        let mut noise = Noise(0x9e37_79b9_7f4a_7c15);
+        for round in 0..fuzz_rounds(2000) {
+            let body = noise.bytes((round % 64) as usize);
             let mut stream = (body.len() as u32).to_le_bytes().to_vec();
             stream.extend_from_slice(&body);
             let _ = read_frame(&mut stream.as_slice(), MAX_FRAME_TO_HELPER);

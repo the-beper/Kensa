@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Kensa contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A stand-in for kensa-helper that speaks the frames of protocol/kensa.proto (helper/src/serve.rs) and misbehaves on request: it says Hello at once, sends a Sample after each Ack that carries a fixed System part (25 % processor, 16 GiB of memory with 12 GiB available) and nothing else on the interval of Configure, and answers every request with ERROR_UNSUPPORTED. The mode comes from KENSA_FAKE_HOST, or from KENSA_FAKE_SANDBOX when it was started with --sandboxed: normal, silent (never says hello), exit-early, bad-hello (a first frame that is not a Hello), sample-first (a Sample before the Hello), wrong-schema (a Hello with another schema id), wrong-major (a Hello of protocol 2), flood (a Hello, then a length prefix whose body never comes), oversized (a Hello, then a length prefix above any cap), crash (aborts at the first frame of the app) or hang (stops reading and answering after KENSA_FAKE_SAMPLES samples, 2 by default, and ignores the end of the socket). KENSA_FAKE_VERSION is the version a helper on the host reports instead of this build's. KENSA_FAKE_COUNTER names a file that counts the starts, and only the first KENSA_FAKE_BAD_STARTS of them (all by default) take the mode
+// A stand-in for kensa-helper that speaks the frames of protocol/kensa.proto (helper/src/serve.rs) and misbehaves on request: it says Hello at once, sends a Sample after each Ack that carries a fixed System part (25 % processor, 16 GiB of memory with 12 GiB available) and nothing else on the interval of Configure, and answers every request with ERROR_UNSUPPORTED. The mode comes from KENSA_FAKE_HOST, or from KENSA_FAKE_SANDBOX when it was started with --sandboxed: normal, silent (never says hello), exit-early, bad-hello (a first frame that is not a Hello), sample-first (a Sample before the Hello), wrong-schema (a Hello with another schema id), wrong-major (a Hello of protocol 2), refused-sample (a Hello, then Samples whose gone lists a slot that no process holds, which the store of the app refuses), flood (a Hello, then a length prefix whose body never comes), oversized (a Hello, then a length prefix above any cap), crash (aborts at the first frame of the app) or hang (stops reading and answering after KENSA_FAKE_SAMPLES samples, 2 by default, and ignores the end of the socket). KENSA_FAKE_VERSION is the version a helper on the host reports instead of this build's. KENSA_FAKE_COUNTER names a file that counts the starts, and only the first KENSA_FAKE_BAD_STARTS of them (all by default) take the mode
 #include <QByteArray>
 #include <QProtobufSerializer>
 #include <QtEndian>
@@ -284,6 +284,8 @@ int main(int argc, const char *const argv[])
                                                   Clock::now().time_since_epoch())
                                                   .count()));
                 sample.setSkipped(std::exchange(skipped, 0));
+                if (mode == "refused-sample")
+                    sample.setGone({3});
                 kensa::v1::Memory memory;
                 memory.setTotalKib(16777216);
                 memory.setAvailableKib(12582912);

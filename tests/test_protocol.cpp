@@ -6,6 +6,10 @@
 #include <QFile>
 #include <QtTest>
 
+#include <algorithm>
+#include <iterator>
+
+#include "Noise.h"
 #include "protocol/Frame.h"
 #include "protocol/ProtobufApply.h"
 #include "protocol/SampleStore.h"
@@ -156,6 +160,69 @@ kensa::v1::IoColumns ioOf(const QList<quint32> &rows, quint64 value)
 bool applyGolden(kensa::ProtobufDecoder &decoder, kensa::SampleStore &store, const char *name)
 {
     return decoder.applyEnvelope(store, body(QString::fromLatin1(name)));
+}
+
+// The bytes of a message of random fields: mostly the numbers and the wire types of the schema, now and then a field 0, a large number or a group, and below the top level length-delimited fields that hold a message, a run of varints or bytes
+QByteArray randomMessage(Noise &noise, int depth)
+{
+    static constexpr int wires[] = {0, 0, 0, 2, 2, 2, 2, 1, 5, 3, 7};
+    QByteArray out;
+    for (int fields = noise.below(7); fields > 0; --fields) {
+        quint32 field = quint32(1 + noise.below(17));
+        if (noise.below(12) == 0) {
+            field = quint32(noise.below(4) == 0 ? noise.below(1 << 20) : noise.below(40));
+        }
+        const int wire = wires[noise.below(int(std::size(wires)))];
+        out += tagOf(field, wire);
+        switch (wire) {
+        case 0:
+            // a varint, now and then one that never ends
+            out += noise.below(8) == 0 ? noise.bytes(noise.below(12))
+                                       : varint(noise.next() >> noise.below(33));
+            break;
+        case 1:
+            out += noise.bytes(8);
+            break;
+        case 5:
+            out += noise.bytes(4);
+            break;
+        case 2: {
+            QByteArray content;
+            switch (noise.below(3)) {
+            case 0:
+                content = depth > 0 ? randomMessage(noise, depth - 1) : QByteArray();
+                break;
+            case 1:
+                for (int n = noise.below(8); n > 0; --n) {
+                    content += varint(noise.next() >> noise.below(33));
+                }
+                break;
+            default:
+                content = noise.bytes(noise.below(24));
+                break;
+            }
+            out += varint(quint64(content.size())) + content;
+            break;
+        }
+        default:
+            out += noise.bytes(noise.below(6));
+            break;
+        }
+    }
+    return out;
+}
+
+// An envelope with a body of the helper's kinds or of the app's, and now and then a second field: the outer tag is the one the client reads, the inner bytes are noise
+QByteArray taggedNoise(Noise &noise, quint32 &outer)
+{
+    static constexpr quint32 tags[] = {1, 3, 6, 7, 1, 3, 6, 7, 2, 4, 5, 8, 9, 30};
+    outer = tags[noise.below(int(std::size(tags)))];
+    QByteArray out = fieldOf(outer, noise.below(4) == 0 ? noise.bytes(noise.below(60))
+                                                        : randomMessage(noise, 3));
+    if (noise.below(4) == 0) {
+        out += fieldOf(tags[noise.below(int(std::size(tags)))], randomMessage(noise, 2));
+    }
+    return out;
 }
 } // namespace
 
@@ -1043,18 +1110,68 @@ class ProtocolTest : public QObject {
     {
         kensa::SampleStore store;
         kensa::ProtobufDecoder decoder;
-        uint64_t state = 0x9e3779b97f4a7c15ULL;
+        Noise noise;
+        const int rounds = fuzzRounds(3000);
         int accepted = 0;
-        for (int round = 0; round < 3000; ++round) {
-            QByteArray bytes(round % 96, '\0');
-            for (char &byte : bytes) {
-                state = state * 6364136223846793005ULL + 1442695040888963407ULL;
-                byte = char(state >> 56);
-            }
-            accepted += decoder.applyEnvelope(store, bytes) ? 1 : 0;
+        for (int round = 0; round < rounds; ++round) {
+            accepted += decoder.applyEnvelope(store, noise.bytes(round % 96)) ? 1 : 0;
         }
         // an envelope with a sample is rare in noise, and an accepted one must leave a store that still works
-        QVERIFY(accepted < 300);
+        QVERIFY(accepted < rounds / 10);
+        QVERIFY(store.liveCount() >= 0);
+    }
+
+    // Envelopes whose outer tag is right and whose inner bytes are noise, and golden bodies with a few bytes changed, so that the scan reaches the Hello, Sample, Reply and Event branches: no crash, what the scan refuses by its tag is refused, and what it lets through decodes
+    void randomBodiesNeverPassTheLimitsWrongly()
+    {
+        kensa::SampleStore store;
+        kensa::ProtobufDecoder decoder;
+        Noise noise;
+        const int rounds = fuzzRounds(3000);
+
+        QMap<quint32, int> acceptedByTag;
+        for (int round = 0; round < rounds; ++round) {
+            quint32 outer = 0;
+            const QByteArray envelope =
+                noise.below(10) == 0 ? noise.bytes(noise.below(120)) : taggedNoise(noise, outer);
+            // the bodies that only the app sends are refused whatever they hold
+            const bool refused = outer == 2 || outer == 4 || outer == 5;
+            bool accepted = false;
+            checkLimits(envelope, refused, accepted);
+            if (QTest::currentTestFailed()) {
+                return;
+            }
+            acceptedByTag[outer] += accepted ? 1 : 0;
+            decoder.applyEnvelope(store, envelope);
+        }
+        for (const quint32 tag : {1u, 3u, 6u, 7u}) {
+            QVERIFY2(acceptedByTag.value(tag) > 0, qPrintable(QString::number(tag)));
+        }
+
+        QList<QByteArray> goldens;
+        for (const QString &file :
+             QDir(goldenDir()).entryList({QStringLiteral("*.bin")}, QDir::Files, QDir::Name)) {
+            const QByteArray frame = readGolden(file);
+            QVERIFY(frame.size() > 4);
+            goldens.append(frame.mid(4));
+        }
+        QVERIFY(goldens.size() >= 30);
+        QMap<char, int> acceptedByFirstByte;
+        for (int round = 0; round < rounds; ++round) {
+            const QByteArray &golden = goldens.at(noise.below(int(goldens.size())));
+            const QByteArray envelope = mutated(noise, golden, true);
+            bool accepted = false;
+            checkLimits(envelope, false, accepted);
+            if (QTest::currentTestFailed()) {
+                return;
+            }
+            // the field of the original: 0x0a a Hello, 0x1a a Sample, 0x32 a Reply, 0x3a an Event
+            acceptedByFirstByte[golden.at(0)] += accepted ? 1 : 0;
+            decoder.applyEnvelope(store, envelope);
+        }
+        for (const char first : {'\x0a', '\x1a', '\x32', '\x3a'}) {
+            QVERIFY2(acceptedByFirstByte.value(first) > 0, qPrintable(QString::number(int(first))));
+        }
         QVERIFY(store.liveCount() >= 0);
     }
 
@@ -1073,6 +1190,20 @@ class ProtocolTest : public QObject {
         QVERIFY(decoder.applyEnvelope(store, envelopeOf(sample)));
         QCOMPARE(store.rows().at(0).pid, 42u);
         QCOMPARE(store.rows().at(0).cpuPermille, 77u);
+    }
+
+  private:
+    // The scan refuses `refuse` for sure, and whatever it lets through decodes
+    void checkLimits(const QByteArray &envelope, bool refuse, bool &accepted)
+    {
+        accepted = kensa::withinLimits(envelope);
+        const QByteArray shown = envelope.toHex();
+        QVERIFY2(!(refuse && accepted), shown.constData());
+        if (accepted) {
+            kensa::v1::Envelope decoded;
+            QProtobufSerializer serializer;
+            QVERIFY2(decoded.deserialize(&serializer, envelope), shown.constData());
+        }
     }
 };
 

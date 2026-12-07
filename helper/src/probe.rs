@@ -139,6 +139,7 @@ fn boot_time_in(stat: &[u8]) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::noise::{Noise, assemble, fuzz_rounds};
 
     const PROC_LINE: &str =
         "29 22 0:23 / /proc rw,nosuid,nodev,noexec,relatime shared:14 - proc proc rw";
@@ -215,5 +216,132 @@ mod tests {
         let name = process_name();
         assert!(!name.is_empty() && name.len() <= 16);
         assert_ne!(name.last(), Some(&b'\n'));
+    }
+
+    #[test]
+    fn random_bytes_never_panic_the_probe_parsers() {
+        // Neither list can spell a `/proc` mount of type `proc` or a `btime` line, so the lines made on purpose are the only ones that count
+        const MOUNT_NOISE: &[&str] = &[
+            "1",
+            "22",
+            "0:23",
+            "/",
+            "/mnt",
+            "rw",
+            "ro,nosuid",
+            "shared:7",
+            "-",
+            "tmpfs",
+            "hidepid=2",
+            "hidepid=0",
+            ",",
+            " ",
+            " ",
+            " ",
+            "\n",
+            "\0",
+        ];
+        const STAT_NOISE: &[&str] = &["cpu", "1", "22", " ", " ", "-", ":", "\n", "\n", "\0"];
+        const OPTIONS: &[&str] = &[
+            "rw",
+            "nosuid",
+            "hidepid=2",
+            "hidepid=0",
+            "hidepid=off",
+            "hidepid=invisible",
+            "hidepid=",
+            "hidepid",
+            "gid=1001",
+        ];
+        const NOT_BTIME: &[&str] = &[
+            "btime x",
+            "btime",
+            "xbtime 5",
+            "btime -5",
+            "btime 99999999999999999999",
+        ];
+        let mut noise = Noise(0x6a09_e667_f3bc_c908);
+        for round in 0..fuzz_rounds(20_000) {
+            // A `proc` mount decides by its last occurrence, whichever of its two option lists holds the option
+            let mut text = Vec::new();
+            let mut hides = false;
+            for _ in 0..noise.below(6) {
+                if noise.below(2) == 0 {
+                    let mut lists: [Vec<&str>; 2] = [Vec::new(), Vec::new()];
+                    for list in &mut lists {
+                        for _ in 0..noise.below(4) {
+                            list.push(noise.pick(OPTIONS));
+                        }
+                    }
+                    let proc_mount = noise.below(4) != 0;
+                    let optional = if noise.below(2) == 0 {
+                        " shared:14"
+                    } else {
+                        ""
+                    };
+                    let line = format!(
+                        "29 22 0:23 / /proc rw,{}{optional} - {} proc rw,{}",
+                        lists[0].join(","),
+                        if proc_mount { "proc" } else { "tmpfs" },
+                        lists[1].join(",")
+                    );
+                    if proc_mount {
+                        hides = lists.iter().flatten().any(|option| {
+                            option
+                                .strip_prefix("hidepid=")
+                                .is_some_and(|value| value != "0" && value != "off")
+                        });
+                    }
+                    text.extend_from_slice(line.as_bytes());
+                } else {
+                    text.extend(assemble(&mut noise, MOUNT_NOISE, 14));
+                }
+                text.push(b'\n');
+            }
+            assert_eq!(
+                hidepid_in(&text),
+                hides,
+                "round {round}: {}",
+                String::from_utf8_lossy(&text)
+            );
+            let len = noise.below(300);
+            let _ = hidepid_in(&noise.bytes(len));
+
+            // `btime` is the first line that is `btime` and a number
+            let mut stat = assemble(&mut noise, STAT_NOISE, 10);
+            let mut boot = None;
+            for _ in 0..noise.below(4) {
+                stat.push(b'\n');
+                if noise.below(2) == 0 {
+                    stat.extend_from_slice(noise.pick(NOT_BTIME).as_bytes());
+                } else {
+                    let value = noise.draw() * noise.draw();
+                    let pad = if noise.below(3) == 0 { " " } else { "" };
+                    stat.extend_from_slice(format!("btime {value}{pad}").as_bytes());
+                    if boot.is_none() {
+                        boot = Some(value);
+                    }
+                }
+                stat.push(b'\n');
+                stat.extend(assemble(&mut noise, STAT_NOISE, 4));
+            }
+            assert_eq!(
+                boot_time_in(&stat),
+                boot,
+                "round {round}: {}",
+                String::from_utf8_lossy(&stat)
+            );
+            let _ = boot_time_in(&noise.bytes(len));
+
+            let any = noise.bytes(len);
+            let max = noise.below(64) as u64;
+            let whole = whole_lines(any.clone(), max);
+            assert!(any.starts_with(&whole));
+            if any.len() as u64 >= max {
+                assert!(whole.is_empty() || whole.ends_with(b"\n"));
+            } else {
+                assert_eq!(whole, any);
+            }
+        }
     }
 }

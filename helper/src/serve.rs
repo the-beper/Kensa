@@ -760,6 +760,7 @@ pub fn run(args: Args) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::noise::{Noise, fuzz_rounds};
     use kensa_helper::frame::write_frame;
     use kensa_helper::sample::Process;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1563,5 +1564,114 @@ mod tests {
         peer.send(Body::Configure(configure(FAST)));
         peer.sample();
         end_clean(peer, worker);
+    }
+
+    /// One frame of the app: a valid message with random fields, a valid frame with a few bytes flipped, random bytes under a right length, or a random prefix
+    fn random_frame(noise: &mut Noise) -> Vec<u8> {
+        let valid = |body: Body| {
+            encode_frame(&v1::Envelope { body: Some(body) }, MAX_FRAME_TO_HELPER).unwrap()
+        };
+        let kind = noise.below(8);
+        match kind {
+            0 | 1 => {
+                let interval_ms = match noise.below(5) {
+                    0 => 0,
+                    1 => FAST - 1,
+                    2 => u32::MAX,
+                    _ => FAST + noise.below(MAX_INTERVAL_MS as usize) as u32,
+                };
+                let locale_len = noise.below(MAX_LOCALE + 6);
+                let locale = (0..locale_len)
+                    .map(|_| {
+                        let alphabet = b"abcXYZ019_.@- \n\x7f";
+                        char::from(alphabet[noise.below(alphabet.len())])
+                    })
+                    .collect();
+                let columns = noise.below(MAX_COLUMNS + 8);
+                valid(Body::Configure(v1::Configure {
+                    interval_ms,
+                    profile: noise.below(4) as i32,
+                    process_columns: (0..columns).map(|_| noise.below(12) as i32).collect(),
+                    locale,
+                    paused: noise.below(2) == 0,
+                }))
+            }
+            2 => valid(Body::Ack(v1::Ack {
+                seq: noise.below(4) as u64,
+            })),
+            3 | 4 => {
+                use v1::request::Body as Kind;
+                let mut bodies: Vec<Option<Kind>> = every_request().into_iter().map(Some).collect();
+                bodies.push(Some(Kind::Capture(v1::Capture::default())));
+                bodies.push(None);
+                let body = bodies.swap_remove(noise.below(bodies.len()));
+                valid(Body::Request(v1::Request {
+                    id: noise.below(6) as u32,
+                    body,
+                }))
+            }
+            5 => {
+                let mut frame = random_frame(noise);
+                for _ in 0..=noise.below(3) {
+                    let at = noise.below(frame.len());
+                    frame[at] ^= 1 << noise.below(8);
+                }
+                frame
+            }
+            6 => {
+                let body_len = noise.below(120);
+                let mut frame = (body_len as u32).to_le_bytes().to_vec();
+                frame.extend(noise.bytes(body_len));
+                frame
+            }
+            _ => {
+                // A claimed length from nothing to a little over the cap, with fewer bytes behind it
+                let claimed = noise.below(MAX_FRAME_TO_HELPER as usize + 8) as u32;
+                let mut frame = claimed.to_le_bytes().to_vec();
+                let sent = noise.below(40);
+                frame.extend(noise.bytes(sent));
+                frame
+            }
+        }
+    }
+
+    #[test]
+    fn random_frames_end_the_run_clean_or_with_a_violation() {
+        const VIOLATIONS: [&str; 5] = [
+            "configure: ",
+            "request id ",
+            "frame of ",
+            "the stream ended inside a frame",
+            "malformed envelope",
+        ];
+        let mut noise = Noise(0x2545_f491_4f6c_dd1d);
+        for round in 0..fuzz_rounds(120) {
+            let (mut peer, worker) = start_ready(false, no_scan);
+            // Reads what the helper answers, so that no write of it can block
+            let mut replies = peer.stream.try_clone().unwrap();
+            let drain = thread::spawn(move || {
+                let _ = io::copy(&mut replies, &mut io::sink());
+            });
+            for _ in 0..=noise.below(12) {
+                let frame = random_frame(&mut noise);
+                // A violation ends the run, and the writes after it fail
+                if peer.stream.write_all(&frame).is_err() {
+                    break;
+                }
+            }
+            let _ = peer.stream.shutdown(Shutdown::Write);
+            let deadline = Instant::now() + WAIT;
+            while !worker.is_finished() {
+                assert!(Instant::now() < deadline, "round {round}: the run hangs");
+                thread::sleep(Duration::from_millis(1));
+            }
+            if let Err(reason) = worker.join().unwrap() {
+                assert!(
+                    VIOLATIONS.iter().any(|start| reason.starts_with(start)),
+                    "round {round}: {reason}"
+                );
+            }
+            drain.join().unwrap();
+        }
     }
 }
