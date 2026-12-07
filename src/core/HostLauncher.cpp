@@ -14,7 +14,8 @@
 
 #include "protocol/SampleStore.h"
 
-Q_LOGGING_CATEGORY(lcHost, "kensa.core.host")
+// Debug messages of this category are off unless a rule such as QT_LOGGING_RULES=kensa.*=true turns them on
+Q_LOGGING_CATEGORY(lcHost, "kensa.core.host", QtInfoMsg)
 
 namespace {
 const char *failureName(HostLauncher::Failure failure)
