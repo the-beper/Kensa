@@ -952,6 +952,7 @@ fn redact_mount_line(line: &[u8], names: &mut MountNames) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::noise::{Noise, assemble, fuzz_rounds};
     use std::os::unix::fs::symlink;
 
     const OWN: u32 = 5000;
@@ -1853,5 +1854,409 @@ mod tests {
                 .iter()
                 .any(|member| member.name == "proc/self/mountinfo")
         );
+    }
+
+    /// One mountinfo line whose fields come from short lists, each now and then replaced by noise
+    fn mount_line(noise: &mut Noise) -> Vec<u8> {
+        const IDS: &[&[u8]] = &[b"36", b"35", b"0", b"7x", b""];
+        const DEVICES: &[&[u8]] = &[b"98:0", b"0:21", b"8:1", b"a:b", b"98"];
+        const ROOTS: &[&[u8]] = &[b"/", b"/Secret", b"/a/b"];
+        const POINTS: &[&[u8]] = &[b"/", b"/home", b"/boot", b"/mnt/Secret", b"/run/user/1000"];
+        const OPTIONS: &[&[u8]] = &[
+            b"rw",
+            b"rw,nosuid,nodev,relatime",
+            b"ro,Secret",
+            b"Secret",
+            b"",
+            b"noatime,,rw",
+        ];
+        const OPTIONAL: &[&[u8]] = &[b"shared:7", b"master:2", b"unbindable", b"Secret", b""];
+        const TYPES: &[&[u8]] = &[
+            b"ext4",
+            b"proc",
+            b"tmpfs",
+            b"fuse.sshfs",
+            b"fuse.Secret",
+            b"fuseblk.Secret",
+            b"fuse.",
+            b"a b",
+        ];
+        const SOURCES: &[&[u8]] = &[b"/dev/sda1", b"none", b"tmpfs", b"Secret", b"//host/Secret"];
+        const SUPERS: &[&[u8]] = &[
+            b"rw",
+            b"ro,Secret",
+            b"rw,hidepid=2,subset=pid",
+            b"hidepid=Se cret",
+            b"Secret",
+            b"",
+        ];
+
+        fn field(fields: &mut Vec<Vec<u8>>, noise: &mut Noise, list: &[&[u8]]) {
+            if noise.below(10) == 0 {
+                let len = noise.below(6);
+                let mut junk = noise.bytes(len);
+                // A lone dash would move the separator that the line is read around
+                if junk == b"-" {
+                    junk.push(0xff);
+                }
+                fields.push(junk);
+            } else {
+                fields.push(noise.pick(list).to_vec());
+            }
+        }
+
+        let mut fields: Vec<Vec<u8>> = Vec::new();
+        field(&mut fields, noise, IDS);
+        field(&mut fields, noise, IDS);
+        field(&mut fields, noise, DEVICES);
+        field(&mut fields, noise, ROOTS);
+        field(&mut fields, noise, POINTS);
+        field(&mut fields, noise, OPTIONS);
+        for _ in 0..noise.below(3) {
+            field(&mut fields, noise, OPTIONAL);
+        }
+        fields.push(if noise.below(12) == 0 {
+            Vec::new()
+        } else {
+            b"-".to_vec()
+        });
+        field(&mut fields, noise, TYPES);
+        field(&mut fields, noise, SOURCES);
+        field(&mut fields, noise, SUPERS);
+        fields.join(&b' ')
+    }
+
+    fn lines_of(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+        text.split(|&b| b == b'\n').filter(|line| !line.is_empty())
+    }
+
+    #[test]
+    fn random_bytes_never_panic_the_capture_parsers() {
+        const STAT: &[&[u8]] = &[
+            b"1234 ",
+            b"(",
+            b")",
+            b"(a b)",
+            b"(bash)",
+            b") S 1 1 1 0 -1 4194304 0 0 ",
+            b") S 1 1 1 0 -1 0 0 ",
+            b" 2097152 ",
+            b"18446744073709551615 ",
+            b"99999999999999999999 ",
+            b" ",
+            b"\n",
+            b"\0",
+        ];
+        const STATUS: &[&[u8]] = &[
+            b"Name:",
+            b"Name:\t",
+            b"Uid:\t",
+            b"1000",
+            b"4294967296",
+            b"\t",
+            b" ",
+            b"bash",
+            b"Pid:\t1\n",
+            b"\n",
+            b"\n",
+            b"\0",
+        ];
+        const CMDLINE: &[&[u8]] = &[
+            b"/usr/bin/bash",
+            b"/home/Secret/tool",
+            b"-c",
+            b"--token=Secret",
+            b"\0",
+            b"\0",
+            b"\0\0",
+            b" ",
+        ];
+        const CGROUP: &[&[u8]] = &[
+            b"0::",
+            b"12:cpu,cpuacct:",
+            b"1:name=systemd:",
+            b"x:y:z",
+            b"/",
+            b"/",
+            b"system.slice",
+            b"user.slice",
+            b"user-1000.slice",
+            b"user-.slice",
+            b"user@1000.service",
+            b"app.slice",
+            b"init.scope",
+            b"-.slice",
+            b"Secret.service",
+            b"a.b.scope",
+            b"Secret.",
+            b"..",
+            b":",
+            b"\n",
+            b"\n",
+        ];
+        const SWAPS: &[&[u8]] = &[
+            b"Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n",
+            b"/dev/sda2",
+            b"/dev/zram0",
+            b"/dev/mapper/Secret",
+            b"/dev/",
+            b"/swapfile",
+            b"/home/Secret/swap",
+            b"\t\tpartition\t",
+            b"8388604\t0\t-2\n",
+            b" ",
+            b"\n",
+            b"\n",
+        ];
+        const CPUINFO: &[&[u8]] = &[
+            b"processor\t: 0\n",
+            b"model name\t: Some CPU\n",
+            b"Serial\t\t: 00000000deadbeef\n",
+            b"serial number : 1\n",
+            b"  SERIAL: x\n",
+            b"serial",
+            b"seria",
+            b":",
+            b"\n",
+            b"\n",
+        ];
+        const DEV: &[&[u8]] = &[
+            b"  eth0: 1 2 3\n",
+            b"wlan0:0\n",
+            b"    lo: 4 5\n",
+            b"enp3s0 : 1\n",
+            b"if1: 1\n",
+            b"  : 1\n",
+            b"a:b:c\n",
+            b" ",
+            b":",
+            b"\n",
+        ];
+        const THREAD: &[&[u8]] = &[
+            b"napi/",
+            b"wg-crypt-",
+            b"wg-kex-",
+            b"kworker/R-",
+            b"irq/12-",
+            b"-TxRx-0",
+            b"-",
+            b"/",
+            b"eth0",
+            b"wlan0",
+            b"enp3s0",
+            b"if1",
+            b"if2-",
+            b"if",
+            b"ifhome",
+            b"a",
+            b"-5",
+            b"lo",
+        ];
+        const PROGRAMS: &[&[u8]] = &[
+            b"/usr/bin/",
+            b"/usr/lib/systemd/",
+            b"/usr/",
+            b"/home/",
+            b"..",
+            b"/",
+            b"systemd-journald",
+            b"systemd-journal",
+            b"\0",
+            b"x",
+        ];
+        const SHOWN: &[&[u8]] = &[b"", b"bash", b"systemd", b"a\tb", b"if1"];
+        let long = [b'y'; 300];
+        let cmdline_pieces: Vec<&[u8]> = CMDLINE.iter().copied().chain([long.as_slice()]).collect();
+        let mut noise = Noise(0x1d87_2b41_5f0c_e6a3);
+        for round in 0..fuzz_rounds(6000) {
+            let stat = assemble(&mut noise, STAT, 14);
+            if let Some(parts) = split_stat(&stat) {
+                assert_eq!([parts.head, parts.comm, parts.tail].concat(), stat);
+                assert!(parts.head.ends_with(b"(") && parts.tail.starts_with(b")"));
+            }
+
+            let status = assemble(&mut noise, STATUS, 14);
+            let shown = noise.pick(SHOWN);
+            if let (_, Some(name)) = status_fields(&status) {
+                assert_eq!(name, name.trim_ascii(), "round {round}");
+            }
+            let redacted = redact_status(&status, shown);
+            let name_line = [b"Name:\t".as_slice(), shown].concat();
+            let before = status.split(|&b| b == b'\n');
+            let after = redacted.split(|&b| b == b'\n');
+            assert_eq!(before.clone().count(), after.clone().count());
+            for (before, after) in before.zip(after) {
+                if before.starts_with(b"Name:") {
+                    assert_eq!(after, name_line);
+                } else {
+                    assert_eq!(after, before);
+                }
+            }
+
+            let cmdline = assemble(&mut noise, &cmdline_pieces, 12);
+            let redacted = redact_cmdline(&cmdline, shown);
+            if cmdline.is_empty() {
+                assert!(redacted.is_empty());
+            } else {
+                let arguments = cmdline.split(|&b| b == 0).count();
+                assert!(
+                    redacted.len() <= 9 + shown.len() + arguments * (1 + MAX_ARGUMENT_MARKS) + 1,
+                    "round {round}: {} bytes for {arguments} arguments",
+                    redacted.len()
+                );
+                let first = [b"/usr/bin/".as_slice(), shown].concat();
+                let mut parts = redacted.split(|&b| b == 0);
+                assert_eq!(parts.next(), Some(first.as_slice()));
+                assert!(parts.all(|part| {
+                    part.len() <= MAX_ARGUMENT_MARKS && part.iter().all(|&b| b == b'x')
+                }));
+            }
+
+            let cgroup = assemble(&mut noise, CGROUP, 16);
+            let redacted = redact_cgroup(&cgroup, &mut Numbering::default());
+            for line in lines_of(&redacted) {
+                let mut parts = line.splitn(3, |&b| b == b':');
+                let (Some(id), Some(controllers), Some(path)) =
+                    (parts.next(), parts.next(), parts.next())
+                else {
+                    panic!("round {round}: a line of another shape: {line:?}");
+                };
+                assert!(made_of(id, |b| b.is_ascii_digit()));
+                assert!(controllers.iter().all(|&b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'=' | b',' | b'-')
+                }));
+                for component in path.split(|&b| b == b'/') {
+                    let kept = std::str::from_utf8(component).is_ok_and(|text| {
+                        KEPT_CGROUP_COMPONENTS.contains(&text)
+                            || is_numbered(text, "user-", ".slice")
+                            || is_numbered(text, "user@", ".service")
+                    });
+                    let stand_in = component.strip_prefix(b"unit-").is_some_and(|rest| {
+                        made_of(rest, |b| b.is_ascii_alphanumeric() || b == b'.')
+                    });
+                    assert!(
+                        component.is_empty() || kept || stand_in,
+                        "round {round}: {component:?}"
+                    );
+                }
+            }
+            assert!(!redacted.windows(6).any(|window| window == b"Secret"));
+            assert_eq!(redacted, redact_cgroup(&cgroup, &mut Numbering::default()));
+            let _ = is_system_service(&cgroup);
+
+            let swaps = assemble(&mut noise, SWAPS, 12);
+            let redacted = redact_swaps(&swaps, &mut Numbering::default());
+            let newlines = |text: &[u8]| text.iter().filter(|&&b| b == b'\n').count();
+            assert_eq!(newlines(&redacted), newlines(&swaps));
+            for line in redacted.split_inclusive(|&b| b == b'\n') {
+                let name = line
+                    .split(u8::is_ascii_whitespace)
+                    .next()
+                    .unwrap_or_default();
+                assert!(
+                    name.is_empty()
+                        || name == b"Filename"
+                        || name.starts_with(b"/dev/")
+                        || name.starts_with(b"/swap"),
+                    "round {round}: {name:?}"
+                );
+            }
+
+            let cpuinfo = assemble(&mut noise, CPUINFO, 12);
+            let redacted = redact_cpuinfo(&cpuinfo);
+            assert!(redacted.len() <= cpuinfo.len());
+            let before: Vec<&[u8]> = cpuinfo.split_inclusive(|&b| b == b'\n').collect();
+            for line in redacted.split_inclusive(|&b| b == b'\n') {
+                assert!(before.contains(&line));
+                let key = line
+                    .split(|&b| b == b':')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_ascii();
+                assert!(
+                    !key.get(..6)
+                        .is_some_and(|start| start.eq_ignore_ascii_case(b"serial"))
+                );
+            }
+
+            let mut mountinfo = Vec::new();
+            for _ in 0..noise.below(5) {
+                mountinfo.extend(mount_line(&mut noise));
+                mountinfo.push(b'\n');
+            }
+            let redacted = redact_mountinfo(&mountinfo, &mut MountNames::default());
+            assert!(
+                !redacted.windows(6).any(|window| window == b"Secret"),
+                "round {round}"
+            );
+            let numbered = |text: &[u8], prefix: &[u8]| {
+                text.strip_prefix(prefix)
+                    .is_some_and(|rest| made_of(rest, |b| b.is_ascii_digit()))
+            };
+            for line in lines_of(&redacted) {
+                let fields: Vec<&[u8]> = line.split(|&b| b == b' ').collect();
+                assert!(fields.len() >= 10, "round {round}: {line:?}");
+                assert!(fields.iter().skip(6).any(|&field| field == b"-"));
+                assert!(fields[3] == b"/" || numbered(fields[3], b"/"), "{line:?}");
+                assert!(
+                    KEPT_MOUNT_POINTS.contains(&fields[4]) || numbered(fields[4], b"/mnt/"),
+                    "{line:?}"
+                );
+            }
+
+            let mut dev = b"Inter-|   Receive\n face |bytes\n".to_vec();
+            dev.extend(assemble(&mut noise, DEV, 8));
+            let names = interface_names(&dev);
+            assert!(names.iter().all(|name| {
+                !name.is_empty()
+                    && name != b"lo"
+                    && *name == name.trim_ascii()
+                    && !name.contains(&b':')
+                    && !name.contains(&b'\n')
+            }));
+            assert!(names.windows(2).all(|pair| {
+                pair[0].len() > pair[1].len()
+                    || (pair[0].len() == pair[1].len() && pair[0] < pair[1])
+            }));
+
+            let comm = assemble(&mut noise, THREAD, 6);
+            let redacted = redact_kernel_thread(&comm, &names, &mut Numbering::default());
+            assert!(
+                redacted.len() <= comm.len() * 6 + 64,
+                "round {round}: {comm:?} gives {redacted:?}"
+            );
+            assert_eq!(
+                redacted,
+                redact_kernel_thread(&comm, &names, &mut Numbering::default())
+            );
+            let _ = redact_kernel_thread(&comm, &[], &mut Numbering::default());
+
+            let program = assemble(&mut noise, PROGRAMS, 6);
+            let comm = noise.pick(PROGRAMS);
+            if is_system_program(&program, comm) {
+                assert!(!comm.is_empty());
+            }
+
+            let len = noise.below(300);
+            let any = noise.bytes(len);
+            let max = noise.below(64) as u64;
+            let whole = whole_lines(any.clone(), max);
+            assert!(any.starts_with(&whole));
+            if any.len() as u64 >= max {
+                assert!(whole.is_empty() || whole.ends_with(b"\n"));
+            } else {
+                assert_eq!(whole, any);
+            }
+            let _ = (
+                split_stat(&any),
+                status_fields(&any),
+                redact_cmdline(&any, shown),
+            );
+            let _ = redact_cgroup(&any, &mut Numbering::default());
+            let _ = redact_swaps(&any, &mut Numbering::default());
+            let _ = (redact_cpuinfo(&any), interface_names(&any));
+            let _ = redact_mountinfo(&any, &mut MountNames::default());
+            let _ = (is_system_program(&any, shown), is_system_service(&any));
+        }
     }
 }

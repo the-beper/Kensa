@@ -34,3 +34,7 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
 
 #[cfg(test)]
 mod golden;
+// Each crate root uses a part of the test noise
+#[cfg(test)]
+#[allow(dead_code)]
+mod noise;

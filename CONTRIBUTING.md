@@ -23,7 +23,7 @@ This page covers building, checking and packaging Kensa, and the working rules. 
 | Path | Content |
 | --- | --- |
 | `src/` | The C++ and QML app `kensa` (Qt 6.11, KDE Frameworks 6.32, Kirigami): `main.cpp`, `core/`, the static library `kensa_core` that starts and supervises the helper, and `qml/` with `ui/`, built into the static library `kensa_ui` with the QML module `org.kde.kensa` |
-| `protocol/` | `kensa.proto`, the contract of both programs, and `golden/`, its test frames |
+| `protocol/` | `kensa.proto`, the contract of both programs, `golden/`, its test frames, and `check_fields.py`, the field gate against `released.proto` |
 | `helper/` | The Rust program `kensa-helper`, the one package of the Cargo workspace at the root (`Cargo.toml`, `Cargo.lock`, and `rust-toolchain.toml`, which names the one Rust toolchain), and the crates it links: `deny.toml` bounds their licenses, sources and advisories |
 | `tests/` | The C++ tests on the UI harness `UiHarness.h`, `fakes/` (a fake of the Flatpak session helper and a helper that misbehaves on request), the protocol tests and the decode benchmark, `shell_smoke.py`, the repository rules in `test_repo_consistency.py`, and `tooling/`, the Python tests of the build and CI scripts |
 | `cmake/` | `KensaTests.cmake`, the function that registers the C++ tests |
@@ -73,7 +73,9 @@ build/build-env.sh cargo test
 build/build-env.sh cargo run -p kensa-helper -- self-test
 ```
 
-`helper/build.rs` generates the protocol messages with `protoc` from `PROTOC` or the `PATH` (the image has 3.19, the Flatpak SDK 35.1, and the Flatpak manifest sets `PROTOC`). After a change of `protocol/kensa.proto`, `build/build-env.sh env KENSA_UPDATE_GOLDEN=1 cargo test --lib golden` rewrites the frames built from code; the recorded ones change only with a new recording ([architecture](docs/architecture.md#protocol-rules)). `KENSA_BENCH_FULL=1` and `KENSA_BENCH_ENFORCE=1` make `test_protocol_bench` run its QBENCHMARK functions and fail above 2 ms, in a Release tree.
+`helper/build.rs` generates the protocol messages with `protoc` from `PROTOC` or the `PATH` (the image has 3.19, the Flatpak SDK 35.1, and the Flatpak manifest sets `PROTOC`). After a change of `protocol/kensa.proto`, `build/build-env.sh env KENSA_UPDATE_GOLDEN=1 cargo test --lib golden` rewrites the frames built from code; the recorded ones change only with a new recording ([architecture](docs/architecture.md#protocol-rules)). `KENSA_BENCH_FULL=1` and `KENSA_BENCH_ENFORCE=1` make `test_protocol_bench` run its QBENCHMARK functions and fail above 2 ms, in a Release tree. The hostile frames of `tests/fixtures/hostile/frames/` are rewritten from code by `build/build-env.sh env KENSA_UPDATE_HOSTILE=1 cargo test --test hostile_frames`, and `expect.tsv` there says what each side must do with each one. The random-input tests run a fixed number of rounds from a fixed seed; `KENSA_FUZZ_ROUNDS=N` (1 to 10000) multiplies the rounds for a longer run by hand.
+
+At each release tag, `python3 -I protocol/check_fields.py --freeze` writes `protocol/released.proto`, the schema the field gate compares against; it refuses (exit 1, the problems on stderr) unless `kensa.proto` passes the gate against the old file, and leaves that file as it was. From 0.1.0 on `test_repo_consistency` requires the file. A wire break, which starts `kensa.v2`, removes `released.proto` before the freeze, since the freeze refuses it.
 
 To record a host fixture, run `kensa-helper capture > host.tar` as your own user, not root, on the machine to record, with the helper built above (`target/debug/kensa-helper`). Unpack it with `tar -x -C tests/fixtures/hosts/<name> -f host.tar` and read the files for names, paths and addresses before committing: the capture redacts them ([Capture](docs/architecture.md#capture)), and every tracked file is public.
 
@@ -106,6 +108,7 @@ CI runs the same script, and a new check goes there.
 | gates | REUSE | `reuse lint`: every file has a copyright and a license, and every license used has its text in `LICENSES/` |
 | gates | Static lint | ShellCheck, actionlint and zizmor (offline), at the versions the image pins |
 | gates | Flatpak pins | The pinned runtime and SDK of `build/flatpak/runtime-pins.conf` agree with the manifest, and the Rust archives of the manifest (both architectures, all from one dist date) are the release that `rust-toolchain.toml` names |
+| gates | Protocol fields | `protocol/check_fields.py`: `kensa.proto` keeps every message, enum, field and enum value of `protocol/released.proto`, the schema of the last release, reserves the number and name of what it removes and keeps reserved what the release reserved ([rules](docs/architecture.md#protocol-rules)); it passes before the first release |
 | build | Clippy | `cargo clippy --locked --all-targets --all-features -- -D warnings` |
 | build | Rust tests | `cargo test --locked --all-features`, among them the helper's spike commands against a fake systemd on a private bus (`dbus-daemon` is in the image) |
 | build | Crate licenses | `python3 build/crate_licenses.py --check` after `cargo fetch --locked`: `third_party/crate-licenses.txt`, the notices of the linked crates that every build installs, matches `Cargo.lock`. After a change of `Cargo.lock`, including Dependabot's, run `build/build-env.sh sh -c 'cargo fetch --locked && python3 build/crate_licenses.py'` and commit the file |

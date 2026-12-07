@@ -295,6 +295,27 @@ class TestHostLauncher : public QObject {
         QCOMPARE(fixture.fake->calls().size(), 2);
     }
 
+    void aSampleTheStoreRefusesEndsTheRun()
+    {
+        host::Fixture fixture;
+        fixture.helperModes("refused-sample", "normal", 1);
+        QVERIFY(fixture.fake->registerService());
+        HostLauncher launcher(fixture.config());
+        int restarting = 0;
+        QObject::connect(&launcher, &HostLauncher::statusChanged,
+                         [&] { restarting += launcher.state() == State::Restarting ? 1 : 0; });
+        launcher.start();
+        // The first helper says hello, so the state passes Host on the way; its first sample is refused, which ends the run, and the second helper takes over
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.fake->calls().size(), 2, scaledMs(8000));
+        QVERIFY(waitForState(launcher, State::Host));
+        QCOMPARE(restarting, 1);
+        QVERIFY(launcher.hello());
+        QSignalSpy samples(&launcher, &HostLauncher::sampleApplied);
+        QTRY_VERIFY_WITH_TIMEOUT(samples.count() >= 1, scaledMs(5000));
+        QCOMPARE(launcher.failure(), Failure::None);
+        QCOMPARE(fixture.fake->calls().size(), 2);
+    }
+
     void aHelperThatCrashesIsStartedAgain()
     {
         host::Fixture fixture;

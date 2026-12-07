@@ -1,0 +1,52 @@
+name	direction	outcome	case
+to_frame_over_cap	to-helper	close	a length one above the cap of 64 KiB
+to_frame_u32_max	to-helper	close	a length of u32::MAX
+to_frame_at_cap	to-helper	ignore	a frame of exactly 64 KiB with no body the helper knows
+to_varint_11_bytes	to-helper	close	a varint of 11 bytes in the interval of a Configure
+to_length_overrun_in_envelope	to-helper	close	a request that claims 127 bytes in a frame that holds 2 more
+to_length_overrun_in_nested	to-helper	close	a lookup that claims more bytes than the request around it holds
+to_zero_length_frame	to-helper	ignore	a frame of 0 bytes, an envelope without a body
+to_unknown_oneof_member	to-helper	ignore	an envelope with a body of field 8, which the schema does not have
+to_configure_valid	to-helper	accept	a Configure at the minimum interval brings a sample after one interval
+to_configure_interval_0	to-helper	close	a Configure with an interval of 0
+to_configure_interval_above_max	to-helper	close	a Configure with an interval of 10001 ms
+to_configure_profile_unknown	to-helper	close	a Configure with a profile the schema does not have
+to_configure_33_columns	to-helper	close	a Configure with 33 columns
+to_configure_locale_not_posix	to-helper	close	a Configure with a locale that holds a space
+to_request_id_backwards	to-helper	close	a request with id 3 after one with id 5
+to_request_id_repeated	to-helper	close	two requests with id 2
+to_request_id_zero	to-helper	close	a request with id 0
+to_request_no_body	to-helper	refuse:unsupported	a request with no kind
+to_request_unknown_kind	to-helper	refuse:unsupported	a request of field 9, a kind the schema does not have
+to_hello_body	to-helper	ignore	an envelope with a Hello, which only the helper sends
+to_other_helper_bodies	to-helper	ignore	envelopes with a Sample, a Reply and an Event, which only the helper sends
+to_ack_for_no_sample	to-helper	ignore	an Ack of a sequence that was never sent
+from_frame_over_cap	from-helper	close	a length one above the cap of 16 MiB
+from_frame_u32_max	from-helper	close	a length of u32::MAX
+from_varint_11_bytes	from-helper	close	a varint of 11 bytes in the seq of a Sample
+from_length_overrun_in_envelope	from-helper	close	a sample that claims 127 bytes in a frame that holds 2 more
+from_length_overrun_in_nested	from-helper	close	columns that claim more bytes than the sample around them holds
+from_zero_length_frame	from-helper	ignore	a frame of 0 bytes, an envelope without a body
+from_unknown_oneof_member	from-helper	ignore	an envelope with a body of field 8, which the schema does not have
+from_sample_valid	from-helper	accept	two samples: two processes added, then their columns
+from_sample_before_hello	from-helper	close	a Sample as the first frame
+from_sample_seq_gap	from-helper	close	a first Sample with seq 2
+from_added_65537_rows	from-helper	close	65537 added rows, each as small as an entry can be
+from_added_empty_entries	from-helper	close:store	4096 empty added entries, all for slot 0, which the store refuses
+from_users_4097_empty_entries	from-helper	close	4097 empty users, one above their bound
+from_gone_duplicate	from-helper	close:store	a slot listed twice in gone, which the store refuses
+from_gone_not_live	from-helper	close:store	a gone slot that no process holds, which the store refuses
+from_columns_unequal_length	from-helper	close:store	two slots and one value of cpu_permille, which the store refuses
+from_state_byte_200	from-helper	close:store	a state byte of 200, which the store refuses
+from_comm_1_mib	from-helper	accept	a comm of 1 MiB, which the store cuts to 64 bytes
+from_changed_other_start_time	from-helper	close:store	a changed record with another start time than the row, which the store refuses
+from_added_text_unchanged	from-helper	close:store	an added record with TEXT_STATE_UNCHANGED, which the store refuses
+from_process_app_gone	from-helper	close:store	a process that stays names an app that apps_gone removes, which the store refuses
+from_process_app_unknown	from-helper	close:store	an added process that names an app slot nothing describes, which the store refuses
+from_hello_twice	from-helper	close	a second Hello
+from_hello_version_0	from-helper	close	a Hello without a protocol version
+from_hello_limits_unusable	from-helper	close	a Hello whose minimum interval is above its maximum
+from_configure_body	from-helper	close	a Configure after a valid Hello, a body that only the app sends
+from_reply_unsent_id	from-helper	close	a Reply for a request id that was never sent
+capture_chunk_after_reply	from-helper	close	a capture chunk after the reply that ended its capture
+capture_done_wrong_total	from-helper	close	a capture reply that counts 1 byte where 2 were sent

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Kensa contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The link to the helper on a socket pair whose other end the test writes by hand: which frames it passes on, and what ends it
+#include "Noise.h"
 #include "core/HelperClient.h"
 #include "protocol/Frame.h"
 
@@ -266,6 +267,60 @@ bool isError(const QSignalSpy &spy, int index, HelperClient::RequestError error)
 
 // How a capture that was running ends
 enum Ending { ErrorReply, LinkEnds, WrongTotal, TooMuch };
+
+// What a helper that has gone wrong could write after its Hello: random bytes, frames of the kinds the client reads (some for ids that are pending, some not), the chunk and the end of request 1's capture, a frame whose body is noise under a right length, and frames with bytes changed
+QByteArray randomStream(Noise &noise)
+{
+    const QList<QByteArray> valid = {sampleFrame(1), replyFrame(1),
+                                     chunkFrame(1, QByteArray("abc")), captureDoneFrame(1, 3),
+                                     helloFrame()};
+    QByteArray out;
+    for (int parts = noise.below(6); parts > 0; --parts) {
+        switch (noise.below(8)) {
+        case 0:
+            out += noise.bytes(noise.below(40));
+            break;
+        case 1:
+            out += sampleFrame(quint64(1 + noise.below(2)));
+            break;
+        case 2:
+            out += replyFrame(quint32(1 + noise.below(3)));
+            break;
+        case 3:
+            out += noise.below(2)
+                       ? chunkFrame(quint32(1 + noise.below(3)), noise.bytes(noise.below(20)))
+                       : captureDoneFrame(quint32(1 + noise.below(3)), quint64(noise.below(20)));
+            break;
+        case 4:
+            out += frameOf(noise.bytes(noise.below(60)));
+            break;
+        case 5:
+            out += helloFrame();
+            break;
+        case 6:
+            // the whole capture of request 1, which a client that has it in flight takes
+            out += chunkFrame(1, QByteArray("abc")) + captureDoneFrame(1, 3);
+            break;
+        default:
+            out += mutated(noise, valid.at(noise.below(int(valid.size()))));
+            break;
+        }
+    }
+    return out;
+}
+
+// Writes as far as the client takes it: a client that has ended the link and closed its end is what noise is meant to cause, so a failed write is no failure here
+void sendUntilEnded(int peer, const QByteArray &bytes)
+{
+    for (qsizetype done = 0; done < bytes.size();) {
+        const ssize_t n =
+            ::send(peer, bytes.constData() + done, size_t(bytes.size() - done), MSG_NOSIGNAL);
+        if (n <= 0) {
+            return;
+        }
+        done += n;
+    }
+}
 } // namespace
 
 class TestHelperClient : public QObject {
@@ -788,6 +843,66 @@ class TestHelperClient : public QObject {
         QCOMPARE(link.received.at(1).request().getIcon().appSlot(), 3u);
         QVERIFY(link.received.at(2).hasAck());
         QCOMPARE(link.received.at(2).ack().seq(), 9ull);
+    }
+
+    // After a valid Hello a helper writes noise: the link ends or the noise is ignored, never more than the rules allow gets through (one Sample while none is acknowledged, a Reply only for a request that is pending and once), every request is answered or failed with HelperGone, a capture in flight leaves its file only when its reply came whole, and the end of the stream always ends the link
+    void randomStreamsNeverCrashTheClient()
+    {
+        Noise noise;
+        int delivered = 0;
+        int captured = 0;
+        const int rounds = fuzzRounds(300);
+        for (int round = 0; round < rounds; ++round) {
+            const QString where = QStringLiteral("round %1").arg(round);
+            QTemporaryDir dir;
+            QVERIFY2(dir.isValid(), qPrintable(where));
+            const QString path = dir.filePath(QStringLiteral("capture.tar"));
+            Link link;
+            // In half of the rounds request 1 is a capture, on the wire once its file is open, so that the stream reaches the chunks and the end of a capture in flight
+            const bool capturing = noise.below(2) == 0;
+            if (capturing) {
+                link.client->capture(path);
+                QVERIFY2(link.receive(1), qPrintable(where));
+            }
+            const int requests = noise.below(4);
+            for (int i = 0; i < requests; ++i) {
+                link.client->request(iconRequest());
+            }
+            sendUntilEnded(link.peer, helloFrame() + randomStream(noise));
+            // the end of the stream: a link that is still up ends here
+            ::shutdown(link.peer, SHUT_WR);
+            if (link.closed.isEmpty()) {
+                QVERIFY2(link.closed.wait(scaledMs(8000)), qPrintable(where));
+            }
+            QVERIFY2(link.hello.count() == 1, qPrintable(where));
+            QVERIFY2(link.sample.count() <= 1, qPrintable(where));
+            QVERIFY2(link.reply.count() + link.failed.count() == requests + (capturing ? 1 : 0),
+                     qPrintable(where));
+            QVERIFY2(link.closed.count() == 1, qPrintable(where));
+            for (qsizetype i = 0; i < link.failed.count(); ++i) {
+                QVERIFY2(isError(link.failed, int(i), HelperClient::RequestError::HelperGone),
+                         qPrintable(where));
+            }
+            // The file of the capture is there only when its reply came whole, and no other file is left
+            bool whole = false;
+            for (qsizetype i = 0; i < link.reply.count(); ++i) {
+                const kensa::v1::Reply answer = link.reply.at(i).at(0).value<kensa::v1::Reply>();
+                if (!answer.hasCapture())
+                    continue;
+                whole = true;
+                QVERIFY2(capturing && answer.id_proto() == 1, qPrintable(where));
+                QVERIFY2(quint64(QFileInfo(path).size()) == answer.capture().totalBytes(),
+                         qPrintable(where));
+            }
+            const QStringList files = QDir(dir.path()).entryList(QDir::Files | QDir::Hidden);
+            QVERIFY2(files == (whole ? QStringList{QStringLiteral("capture.tar")} : QStringList()),
+                     qPrintable(where + QLatin1Char(' ') + files.join(QLatin1Char(','))));
+            captured += whole ? 1 : 0;
+            delivered += int(link.sample.count() + link.reply.count());
+        }
+        // the streams do reach the Sample and the Reply branches, and some captures end whole
+        QVERIFY(delivered > 0);
+        QVERIFY(captured > 0);
     }
 };
 

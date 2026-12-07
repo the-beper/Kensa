@@ -10,7 +10,7 @@ usage() {
     cat >&2 <<'EOF'
 usage: build/check.sh [gates|build]
 
-  gates   the checks that need no build: C++ and Rust format, cppcheck, metainfo and desktop file, translations, Python tests, REUSE, shell scripts, workflows and pins
+  gates   the checks that need no build: C++ and Rust format, cppcheck, metainfo and desktop file, translations, Python tests, REUSE, shell scripts, workflows, pins and the protocol field check
   build   Clippy, the Rust tests, the crate licenses, the CMake build with its tests, and qmllint
 
 With no argument both phases run, the gates first. CI runs them as two jobs side by side.
@@ -79,6 +79,9 @@ if [ "$phase" != build ]; then
     python3 -I build/release/verify_action_pins.py
     python3 -I build/release/verify_runtime_pins.py
     python3 -I build/release/verify_flatpak_permissions.py
+
+    step "Protocol fields"
+    python3 -I protocol/check_fields.py
 fi
 
 if [ "$phase" != gates ]; then

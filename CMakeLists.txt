@@ -167,6 +167,8 @@ if(BUILD_TESTING)
     # The helper that cargo built, which build/check.sh names in KENSA_HELPER
     kensa_add_test(helper_real SOURCE_DIR LIBS kensa_core Qt6::Test)
     target_compile_definitions(test_helper_real PRIVATE KENSA_VERSION="${PROJECT_VERSION}")
+    # The frames from the helper in tests/fixtures/hostile/frames; helper/tests/hostile_frames.rs builds them and feeds the others to the helper
+    kensa_add_test(hostile_frames SOURCE_DIR LIBS kensa_core Qt6::Test)
 
     # The UI tests, one executable per area on the shared harness tests/UiHarness.h
     set(ui_test_libs kensa_ui kensa_uiplugin Qt6::Test Qt6::Gui Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Qml KF6::I18n KF6::I18nQml KF6::IconThemes KF6::CoreAddons)
