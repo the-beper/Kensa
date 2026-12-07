@@ -4,6 +4,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::path::Path;
 
 use kensa_helper::v1;
 
@@ -50,7 +51,7 @@ pub fn process_name() -> Vec<u8> {
     name
 }
 
-fn read_bounded(path: &str, max: u64) -> io::Result<Vec<u8>> {
+pub(crate) fn read_bounded(path: impl AsRef<Path>, max: u64) -> io::Result<Vec<u8>> {
     let mut text = Vec::new();
     File::open(path)?.take(max).read_to_end(&mut text)?;
     Ok(text)
@@ -61,7 +62,7 @@ fn read_lines(path: &str, max: u64) -> io::Result<Vec<u8>> {
     read_bounded(path, max).map(|text| whole_lines(text, max))
 }
 
-fn whole_lines(mut text: Vec<u8>, max: u64) -> Vec<u8> {
+pub(crate) fn whole_lines(mut text: Vec<u8>, max: u64) -> Vec<u8> {
     if text.len() as u64 >= max {
         let end = text
             .iter()

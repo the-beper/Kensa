@@ -210,6 +210,65 @@ fn the_helper_samples_until_acknowledged_and_refuses_the_rest() {
 }
 
 #[test]
+fn the_first_sample_carries_the_system_read_under_root() {
+    // The degraded mode keeps the system-wide counters
+    for sandboxed in [false, true] {
+        first_sample_under_root(sandboxed);
+    }
+}
+
+fn first_sample_under_root(sandboxed: bool) {
+    let root = format!(
+        "--root={}/../tests/fixtures/hosts/minimal",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let options: &[&str] = if sandboxed {
+        &[&root, "--sandboxed"]
+    } else {
+        &[&root]
+    };
+    let mut helper = Serving::start(options, true);
+    helper.hello();
+    helper.send(Body::Configure(v1::Configure {
+        interval_ms: limits::MIN_INTERVAL_MS,
+        ..v1::Configure::default()
+    }));
+    let sample = helper.sample();
+    // The counters do not move between the priming scan and the sample, so every rate is 0
+    let expected = v1::System {
+        memory: Some(v1::Memory {
+            total_kib: 16_318_464,
+            free_kib: 2_097_152,
+            available_kib: 12_582_912,
+            buffers_kib: 262_144,
+            cached_kib: 8_388_608,
+            shmem_kib: 524_288,
+            swap_total_kib: 8_388_608,
+            swap_free_kib: 8_126_464,
+            dirty_kib: 1024,
+            writeback_kib: 0,
+            committed_kib: 9_437_184,
+            commit_limit_kib: 16_547_840,
+            zswap_kib: 2048,
+            zswapped_kib: 8192,
+            zram_original_kib: 0,
+            zram_used_kib: 0,
+        }),
+        load1_centi: 52,
+        load5_centi: 58,
+        load15_centi: 107,
+        threads_running: 3,
+        threads_total: 1234,
+        processes: 3,
+        file_handles: 4096,
+        uptime_ms: 12_345_670,
+        ..v1::System::default()
+    };
+    assert_eq!(sample.system, Some(expected));
+    assert!(helper.finish().success());
+}
+
+#[test]
 fn a_frame_over_the_cap_ends_the_helper() {
     let mut helper = Serving::start(&[], true);
     helper.hello();

@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kensa\n"
 "Report-Msgid-Bugs-To: https://github.com/the-beper/Kensa/issues\n"
-"POT-Creation-Date: 2026-12-05 21:43+0000\n"
+"POT-Creation-Date: 2026-12-07 11:42+0000\n"
 "PO-Revision-Date: 2026-12-05 16:34+0000\n"
 "Last-Translator: Kensa contributors\n"
 "Language-Team: English\n"
@@ -131,6 +131,29 @@ msgstr "Kensa"
 msgctxt "@info"
 msgid "Task manager and system monitor, in early development"
 msgstr "Task manager and system monitor, in early development"
+
+#: src/qml/Main.qml
+msgctxt "@label the share of the processor in use"
+msgid "Processor:"
+msgstr "Processor:"
+
+#: src/qml/Main.qml
+#, javascript-format
+msgctxt "@item the share of the processor in use, from 0 to 100, as in 25%"
+msgid "%1%"
+msgstr "%1%"
+
+#: src/qml/Main.qml
+msgctxt "@label the memory in use"
+msgid "Memory:"
+msgstr "Memory:"
+
+#: src/qml/Main.qml
+msgctxt ""
+"@item %1 is the memory in use and %2 the total memory, each with its unit, "
+"as in 4.0 GiB of 16.0 GiB"
+msgid "%1 of %2"
+msgstr "%1 of %2"
 
 #: src/qml/GraphsPage.qml
 msgctxt "@title"

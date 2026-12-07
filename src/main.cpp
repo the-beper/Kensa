@@ -18,6 +18,7 @@
 #include <KLocalizedString>
 
 #include "core/HostLauncher.h"
+#include "core/SystemTotals.h"
 
 namespace {
 // build/dev-run.sh --shots: one PNG of the window per step of KENSA_DEV_STEPS in the folder KENSA_DEV_SHOTS, then the app quits. The only step is start, the page that opens
@@ -107,9 +108,11 @@ int main(int argc, char *argv[])
 
     // Declared before the engine, which uses it until it is gone
     HostLauncher launcher(HostLauncher::Config::forThisProcess());
+    SystemTotals totals(&launcher);
     QQmlApplicationEngine engine;
     // One call: a second one would replace the first map
-    QVariantMap initialProperties{{QStringLiteral("helper"), QVariant::fromValue(&launcher)}};
+    QVariantMap initialProperties{{QStringLiteral("helper"), QVariant::fromValue(&launcher)},
+                                  {QStringLiteral("totals"), QVariant::fromValue(&totals)}};
     // A prototype page runs on its fake feed, so the real helper does not start
     bool startHelper = true;
 #ifdef KENSA_PROTOTYPES

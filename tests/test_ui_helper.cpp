@@ -4,6 +4,8 @@
 #include "UiHarness.h"
 #include "fakes/HostFixture.h"
 
+#include <KFormat>
+
 using host::scaledMs;
 using host::waitForState;
 using State = HostLauncher::State;
@@ -49,6 +51,12 @@ class TestUiHelper : public UiTestCase {
         return box && box->isVisible();
     }
 
+    static bool totalsShow(const Ui &ui)
+    {
+        QQuickItem *totals = ui.item(QStringLiteral("systemTotals"));
+        return totals && totals->isVisible();
+    }
+
   private Q_SLOTS:
     void aHelperOnTheHostShowsItsStateAndNoMessage()
     {
@@ -64,6 +72,47 @@ class TestUiHelper : public UiTestCase {
         QVERIFY(!messageShows(ui));
         QVERIFY(!retryButton(ui));
         QVERIFY(ui.layoutProblems().isEmpty());
+    }
+
+    void thePlaceholderPageShowsCpuAndMemoryFromTheHelper()
+    {
+        host::Fixture fixture;
+        QVERIFY(fixture.fake->registerService());
+        HostLauncher launcher(fixture.config());
+        Ui ui;
+        QVERIFY(ui.load(&launcher));
+        // No helper serves yet
+        QVERIFY(!totalsShow(ui));
+        launcher.start();
+        QVERIFY(waitForState(launcher, State::Host));
+        QTRY_VERIFY(totalsShow(ui));
+        const KFormat format;
+        const QString memory = QStringLiteral("%1 of %2")
+                                   .arg(format.formatByteSize(4.0 * 1024 * 1024 * 1024, 1),
+                                        format.formatByteSize(16.0 * 1024 * 1024 * 1024, 1));
+        QCOMPARE(ui.item(QStringLiteral("cpuTotal"))->property("text").toString(),
+                 QStringLiteral("25%"));
+        QCOMPARE(ui.item(QStringLiteral("memoryTotal"))->property("text").toString(), memory);
+        // The totals are drawn, not only set
+        QTRY_VERIFY2(shownTexts(ui).contains(memory), qPrintable(shownTexts(ui).join(u'|')));
+        QVERIFY(ui.layoutProblems().isEmpty());
+    }
+
+    void theTotalsStayInTheDegradedMode()
+    {
+        host::Fixture fixture;
+        fixture.fake->failWith(QStringLiteral("org.freedesktop.DBus.Error.ServiceUnknown"),
+                               QStringLiteral("unknown"));
+        QVERIFY(fixture.fake->registerService());
+        HostLauncher launcher(fixture.config());
+        Ui ui;
+        QVERIFY(ui.load(&launcher));
+        launcher.start();
+        QVERIFY(waitForState(launcher, State::Sandboxed));
+        QTRY_VERIFY(messageShows(ui));
+        QTRY_VERIFY(totalsShow(ui));
+        QCOMPARE(ui.item(QStringLiteral("cpuTotal"))->property("text").toString(),
+                 QStringLiteral("25%"));
     }
 
     void aMissingGrantShowsWhatIsMissingAndTheCommandThatRestoresIt()
@@ -141,6 +190,8 @@ class TestUiHelper : public UiTestCase {
         QTRY_VERIFY(retryButton(ui));
         // Kirigami.MessageType.Error
         QCOMPARE(ui.item(QStringLiteral("helperMessage"))->property("type").toInt(), 3);
+        // No helper serves, so there is nothing to total
+        QVERIFY(!totalsShow(ui));
     }
 
     void theStateLineSaysThatTheHelperIsRestarting()
@@ -158,6 +209,23 @@ class TestUiHelper : public UiTestCase {
         QVERIFY(waitForState(launcher, State::Restarting));
         QTRY_COMPARE(stateLine(ui), QStringLiteral("Reconnecting to the system"));
         QVERIFY(!messageShows(ui));
+    }
+
+    void theTotalsHideWhileTheHelperRestarts()
+    {
+        host::Fixture fixture;
+        fixture.helperModes("hang", "normal");
+        QVERIFY(fixture.fake->registerService());
+        HostLauncher::Config config = fixture.config();
+        // Long enough to look at the page between two helpers
+        config.timing.backoffMs = {scaledMs(3000), scaledMs(3000), scaledMs(3000), scaledMs(3000)};
+        HostLauncher launcher(config);
+        Ui ui;
+        QVERIFY(ui.load(&launcher));
+        launcher.start();
+        QTRY_VERIFY_WITH_TIMEOUT(totalsShow(ui), scaledMs(8000));
+        QVERIFY(waitForState(launcher, State::Restarting));
+        QTRY_VERIFY(!totalsShow(ui));
     }
 
     void theMessageAndTheStateFitTheWindowAtAnySize_data()
@@ -194,6 +262,14 @@ class TestUiHelper : public UiTestCase {
                     || !sceneRect(box).intersects(sceneRect(placeholder)));
         QVERIFY(!placeholder->isVisible() || !sceneRect(state).intersects(sceneRect(placeholder)));
         QVERIFY(!sceneRect(state).intersects(sceneRect(box)));
+        // The totals stay in the degraded mode: inside the window, clear of the box, the state line and the placeholder
+        QTRY_VERIFY(totalsShow(ui));
+        const QQuickItem *totals = ui.item(QStringLiteral("systemTotals"));
+        const QRectF window(QPointF(0, 0), QSizeF(ui.window->size()));
+        QTRY_VERIFY2(window.contains(sceneRect(totals)), "the totals do not fit the window");
+        QVERIFY(!sceneRect(totals).intersects(sceneRect(box)));
+        QVERIFY(!sceneRect(totals).intersects(sceneRect(state)));
+        QVERIFY(!placeholder->isVisible() || !sceneRect(totals).intersects(sceneRect(placeholder)));
     }
 };
 

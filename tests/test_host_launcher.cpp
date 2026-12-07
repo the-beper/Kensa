@@ -456,6 +456,21 @@ class TestHostLauncher : public QObject {
         QTRY_COMPARE_WITH_TIMEOUT(fixture.fake->running(), 0, scaledMs(5000));
     }
 
+    void theDevelopmentRootGoesToANativeStartOnly()
+    {
+        host::Fixture fixture;
+        QVERIFY(fixture.fake->registerService());
+        HostLauncher::Config config = fixture.config();
+        config.helperRoot = QStringLiteral("/a/root/for/tests");
+        HostLauncher launcher(config);
+        launcher.start();
+        QVERIFY(waitForState(launcher, State::Host));
+        const QStringList argv = fixture.fake->calls().at(0).argv;
+        QVERIFY2(std::none_of(argv.cbegin(), argv.cend(),
+                              [](const QString &arg) { return arg.startsWith(u"--root"); }),
+                 qPrintable(argv.join(u' ')));
+    }
+
     void anAppWithoutASandboxRunsTheHelperItself()
     {
         host::Fixture fixture;

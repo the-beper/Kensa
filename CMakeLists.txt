@@ -48,6 +48,7 @@ qt_add_library(kensa_core STATIC
     src/core/HelperRun.cpp
     src/core/HostCall.cpp
     src/core/HostLauncher.cpp
+    src/core/SystemTotals.cpp
 )
 target_include_directories(kensa_core PUBLIC src)
 target_link_libraries(kensa_core PUBLIC kensa_protocol Qt6::Core Qt6::DBus Qt6::Network)
@@ -65,6 +66,7 @@ qt_add_qml_module(kensa_ui
     OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/org/kde/kensa
     SOURCES
         src/ui/HostLauncherQml.h
+        src/ui/SystemTotalsQml.h
     QML_FILES
         src/qml/Main.qml
         src/qml/MessageBox.qml
@@ -163,11 +165,11 @@ if(BUILD_TESTING)
     target_compile_definitions(test_host_launcher PRIVATE KENSA_VERSION="${PROJECT_VERSION}")
     kensa_add_test(helper_client LIBS kensa_core Qt6::Test)
     # The helper that cargo built, which build/check.sh names in KENSA_HELPER
-    kensa_add_test(helper_real LIBS kensa_core Qt6::Test)
+    kensa_add_test(helper_real SOURCE_DIR LIBS kensa_core Qt6::Test)
     target_compile_definitions(test_helper_real PRIVATE KENSA_VERSION="${PROJECT_VERSION}")
 
     # The UI tests, one executable per area on the shared harness tests/UiHarness.h
-    set(ui_test_libs kensa_ui kensa_uiplugin Qt6::Test Qt6::Gui Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Qml KF6::I18n KF6::I18nQml KF6::IconThemes)
+    set(ui_test_libs kensa_ui kensa_uiplugin Qt6::Test Qt6::Gui Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Qml KF6::I18n KF6::I18nQml KF6::IconThemes KF6::CoreAddons)
     kensa_add_test(ui_shell OFFSCREEN I18N LIBS ${ui_test_libs})
     kensa_add_test(ui_helper OFFSCREEN I18N DBUS LIBS ${ui_test_libs} kensa_fakes)
     add_dependencies(test_ui_helper fake_helper)

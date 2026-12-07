@@ -27,11 +27,14 @@ HostLauncher::Config HostLauncher::Config::forThisProcess()
 {
     Config config;
     config.helperPath = QStringLiteral(KENSA_HELPER_PATH);
-    // The variable is for a development build: in a sandbox it would name a file to run on the host
+    // The variables are for a development build: in a sandbox it would name a file to run on the host
     if (!QFileInfo::exists(config.flatpakInfo)) {
         const QString named = qEnvironmentVariable("KENSA_HELPER");
         if (!named.isEmpty())
             config.helperPath = named;
+        // The helper takes an absolute path only
+        if (const QString root = qEnvironmentVariable("KENSA_HELPER_ROOT"); !root.isEmpty())
+            config.helperRoot = QFileInfo(root).absoluteFilePath();
     }
     return config;
 }

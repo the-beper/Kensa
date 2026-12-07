@@ -29,14 +29,15 @@ const VERSION: &str = concat!("kensa-helper ", env!("CARGO_PKG_VERSION"));
 const USAGE: &str = "\
 Usage: kensa-helper --version
        kensa-helper self-test
-       kensa-helper serve [--fd=N] [--host-path=PATH] [--sandboxed]
+       kensa-helper serve [--fd=N] [--host-path=PATH] [--root=DIR] [--sandboxed]
        kensa-helper act term|kill PID START_TIME
 
 Host helper of the Kensa task manager, started by the app.
 
   --version   print the version and exit
   self-test   print key=value lines about this system, with the time a scan of its processes takes; exit 1 if a probe failed
-  serve       talk to the app on the socket inherited as descriptor N (3 by default)
+  serve       talk to the app on the socket inherited as descriptor N (3 by default);
+              with --root, read /proc under DIR instead of /, for tests and recorded hosts
   act         send SIGTERM or SIGKILL to the process with this PID and start time (field 22
               of /proc/PID/stat); run by pkexec, it answers `ok` or `error <Name>` on stdout
 ";
@@ -226,6 +227,10 @@ mod tests {
             Command::Serve(_)
         ));
         assert!(matches!(
+            parse_args(["serve", "--root=/tmp/host"]),
+            Command::Serve(_)
+        ));
+        assert!(matches!(
             parse_args(["act", "term", "5", "6"]),
             Command::Act(_)
         ));
@@ -233,7 +238,7 @@ mod tests {
 
     #[test]
     fn anything_else_is_usage() {
-        let cases: [&[&str]; 11] = [
+        let cases: [&[&str]; 12] = [
             &[],
             &[""],
             &["--help"],
@@ -241,8 +246,9 @@ mod tests {
             &["self-test "],
             &["--version", "self-test"],
             &["self-test", "--verbose"],
-            &["serve", "--root=/"],
+            &["serve", "--root=relative"],
             &["serve", "--build=abc123"],
+            &["act", "--root=/"],
             &["act"],
             &["act", "term", "5"],
         ];

@@ -172,6 +172,8 @@ QStringList HelperRun::serveArguments(bool sandboxed) const
     QStringList arguments{QStringLiteral("serve"), QStringLiteral("--fd=%1").arg(SocketFd)};
     if (sandboxed)
         arguments << QStringLiteral("--sandboxed");
+    if (m_target == HostLauncher::Target::Native && !m_config.helperRoot.isEmpty())
+        arguments << QStringLiteral("--root=%1").arg(m_config.helperRoot);
     return arguments;
 }
 
