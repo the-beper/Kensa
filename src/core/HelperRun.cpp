@@ -399,6 +399,9 @@ void HelperRun::onSample(const kensa::v1::Sample &sample)
         return;
     }
     m_client->acknowledge(sample.seq());
+    // Debug level, so only a run that enables kensa.* sees it, as build/live-check.sh does
+    qCDebug(lcHost, "the sample %llu is applied, %s the system part",
+            static_cast<unsigned long long>(sample.seq()), sample.hasSystem() ? "with" : "without");
     // The next sample is due within the silence limit of this acknowledgement
     m_watchdog.start();
     Q_EMIT sampleApplied(sample.seq());

@@ -20,8 +20,10 @@ Usage: build/live-check.sh [--bundle FILE] [--update-bundle FILE] [--pkexec] [--
   --pkexec              also run the pkexec checks: three calls, each behind an administrator password in the session's polkit dialog. This runs the helper file of the installed Kensa as root (the system installation's when there is one, else the user installation's, a file you can write to): use it only with a bundle you built or trust
   --spikes FILE         also check the systemd client with a kensa-helper built with the `spikes` Cargo feature; "build" builds it in a checkout
   --visual              also open the prototype pages and ask what you see (checkout and Wayland session only)
-  --only STEP,...       run only these steps: env, start, restart, update, grant, pkexec, spikes, visual
+  --only STEP,...       run only these steps: env, start, capture, restart, update, grant, pkexec, spikes, visual
   --report FILE         where to write the report (default: dist/live-check-<date>-<time>.txt in a checkout, kensa-live-check-<date>-<time>.txt in the current folder elsewhere)
+
+The capture step runs the installed helper's capture command on the host and in the sandbox. It reads the /proc files of every process as you, and checks that the archive holds none of your user name, full name, host name, home folder or machine id. The archive is deleted when the step ends.
 
 One line per check (PASS, FAIL, SKIP, INFO, or LOOK for what only eyes can judge, with your answer) is printed and written to the report, followed by the relevant lines of Kensa's log. $HOME is written as ~, and the machine id, the user name, the full name of the account and the host name are replaced where they stand as whole words: read the report before you share it. The exit status is 1 when a check failed and 2 for a wrong call or a refusal (root, another run in progress, a grant override left by an interrupted run, a report that cannot be written, --spikes build without a checkout). Kensa must not be running when the script starts, and a Kensa that the script starts is stopped at the end or when you interrupt it. A Flatpak override of Kensa that the grant step changes is restored from a copy.
 USAGE
@@ -60,7 +62,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-all_steps="env start restart update grant pkexec spikes visual"
+all_steps="env start capture restart update grant pkexec spikes visual"
 steps=$all_steps
 if [ -n "$only" ]; then
     steps=$(printf '%s' "$only" | tr ',' ' ')
@@ -109,6 +111,11 @@ started=0
 reinstalled=0
 helper_ppid=
 helper_start=
+h_line=0
+run_at=0
+sample_n=0
+sample_secs=0
+sample_text=
 kensa_started=0
 missing_reported=0
 installation=
@@ -202,6 +209,13 @@ fpc() { LC_ALL=C flatpak "$@"; }
 
 # Field N (3 or later) of /proc/PID/stat, counted after the last ')' because the name may hold spaces and brackets
 stat_field() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f$(($2 - 2)); }
+# User plus system time of a process in clock ticks, empty when it cannot be read
+cpu_ticks() {
+    u=$(stat_field "$1" 14)
+    s=$(stat_field "$1" 15)
+    if [ -n "$u" ] && [ -n "$s" ]; then echo $((u + s)); fi
+    return 0
+}
 comm_of() { cat "/proc/$1/comm" 2>/dev/null || true; }
 alive() {
     state=$(stat_field "$1" 3)
@@ -229,7 +243,7 @@ appendix() {
         printf '\n== Kensa log excerpts\n'
         for file in $logs; do
             printf '\n-- %s\n' "$(basename "$file" .log)"
-            grep -E 'kensa\.|[Ww]arning|[Ee]rror|[Dd]enied|[Ff]ailed' "$file" | head -n 80 | scrubbed || true
+            grep -v 'the sample [0-9][0-9]* is applied, ' "$file" | grep -E 'kensa\.|[Ww]arning|[Ee]rror|[Dd]enied|[Ff]ailed' | head -n 80 | scrubbed || true
         done
     } >> "$report"
 }
@@ -349,6 +363,8 @@ hello_lines() { grep 'the helper [0-9][0-9]* answers: ' "$1" 2>/dev/null || true
 hello_count() { hello_lines "$1" | wc -l | tr -d ' '; }
 read_hello() {
     line=$(hello_lines "$1" | tail -n 1)
+    h_line=$(grep -n 'the helper [0-9][0-9]* answers: ' "$1" 2>/dev/null | tail -n 1 | cut -d: -f1 || true)
+    h_line=${h_line:-0}
     h_pid=$(printf '%s' "$line" | sed -n 's/.*the helper \([0-9][0-9]*\) answers: .*/\1/p')
     h_version=$(printf '%s' "$line" | sed -n 's/.*answers: version \([^,]*\), mode .*/\1/p')
     h_mode=$(printf '%s' "$line" | sed -n 's/.*, mode \([^,]*\), name .*/\1/p')
@@ -382,6 +398,7 @@ start_kensa() {
         return 1
     fi
     logs="$logs $log"
+    run_at=$(now)
     flatpak run --env=QT_QPA_PLATFORM=offscreen '--env=QT_LOGGING_RULES=kensa.*=true' "$app" > "$log" 2>&1 < /dev/null 9>&- &
     kensa_pid=$!
     kensa_started=1
@@ -401,6 +418,41 @@ wait_hello() {
         sleep 1
         n=$((n + 1))
     done
+}
+
+# Seconds since boot, the clock of the start times in /proc/PID/stat
+now() { cut -d' ' -f1 /proc/uptime; }
+calc() { LC_ALL=C awk "$@"; }
+elapsed() { calc -v a="$1" -v b="$(now)" 'BEGIN { printf "%.1f", b - a }'; }
+
+# The applied samples of LOG after its line MARK that carry the system part (with) or lack it (without)
+sample_count() { tail -n +$(($2 + 1)) "$1" 2> /dev/null | grep -c "the sample [0-9][0-9]* is applied, $3 the system part" || true; }
+
+# Waits for WANT samples with the system part after line MARK of LOG: 0 when they came, 1 after SECONDS, 2 when Kensa ended, 3 when WANT samples came without the system part; sample_n and sample_secs say how many and how long
+wait_samples() {
+    ws_from=$(now)
+    while :; do
+        sample_n=$(sample_count "$1" "$2" with)
+        sample_secs=$(elapsed "$ws_from")
+        [ "$sample_n" -lt "$3" ] || return 0
+        if [ "$(sample_count "$1" "$2" without)" -ge "$3" ]; then return 3; fi
+        if [ -z "$kensa_pid" ] || ! alive "$kensa_pid"; then return 2; fi
+        if calc -v seconds="$sample_secs" -v limit="$4" 'BEGIN { exit !(seconds >= limit) }'; then return 1; fi
+        sleep 0.2
+    done
+}
+
+# Waits for WANT samples with the system part after the newest hello of the log (read_hello): 0 and sample_text when they came, 1 and the reason in sample_text when not
+samples_after_hello() {
+    sw=0
+    wait_samples "$log" "$h_line" "$1" "$2" || sw=$?
+    case $sw in
+    0) sample_text="$sample_n samples with the system part came within $sample_secs s after the hello was seen" ;;
+    1) sample_text="only $sample_n of $1 samples with the system part came within $2 s after the hello was seen" ;;
+    2) sample_text="Kensa ended after $sample_n of $1 samples with the system part" ;;
+    *) sample_text="the samples came without the system part" ;;
+    esac
+    return "$sw"
 }
 
 # Says why no hello came, and stops the run when the KDE runtime is the reason
@@ -577,6 +629,164 @@ step_start() {
         fail "hello" "the helper ${h_pid:-?} answers:$problems${why:+ the log says: $why}"
     fi
     if [ "$h_mode" = host ]; then host_process_checks "$h_pid"; fi
+    if samples_after_hello 5 15; then
+        pass "samples" "$sample_text"
+        if [ "$h_mode" = host ]; then helper_cost; fi
+    else
+        fail "samples" "$sample_text"
+        if [ "$h_mode" = host ]; then skip "helper CPU" "no samples with the system part to count"; fi
+    fi
+    return 0
+}
+
+# The CPU the host helper uses over the next 10 samples; the window counts samples, not seconds, so it follows the helper's rate
+helper_cost() {
+    tck=$(getconf CLK_TCK 2> /dev/null || true)
+    tck=${tck:-100}
+    if ! helper_ours; then
+        fail "helper CPU" "the helper $helper_pid is no longer the kensa-helper that said hello"
+        return 0
+    fi
+    info "helper start" "$(calc -v start="$helper_start" -v tck="$tck" -v run="$run_at" 'BEGIN { printf "%.2f", start / tck - run }') s from the flatpak run to the start of the helper process"
+    cpu0=$(cpu_ticks "$helper_pid")
+    n0=$(sample_count "$log" "$h_line" with)
+    if [ -z "$cpu0" ]; then
+        fail "helper CPU" "cannot read /proc/$helper_pid/stat"
+        return 0
+    fi
+    sw=0
+    wait_samples "$log" "$h_line" $((n0 + 10)) 30 || sw=$?
+    if ! helper_ours; then
+        fail "helper CPU" "the helper $helper_pid is no longer the kensa-helper that said hello"
+        return 0
+    fi
+    cpu1=$(cpu_ticks "$helper_pid")
+    n1=$(sample_count "$log" "$h_line" with)
+    if [ "$sw" -ne 0 ] || [ -z "$cpu1" ] || [ "$n1" -le "$n0" ]; then
+        fail "helper CPU" "only $((n1 - n0)) of 10 samples came in 30 s, or Kensa ended"
+        return 0
+    fi
+    cost=$(calc -v ticks=$((cpu1 - cpu0)) -v tck="$tck" -v n=$((n1 - n0)) 'BEGIN { ms = ticks * 1000 / tck / n; printf "%.1f %.1f", ms, ms / 10 }')
+    ms=${cost% *}
+    percent=${cost#* }
+    detail="$ms ms per sample over $((n1 - n0)) samples, $percent % of one core at one sample a second"
+    if calc -v ms="$ms" 'BEGIN { exit !(ms < 50) }'; then pass "helper CPU" "$detail"; else fail "helper CPU" "$detail, over the limit of 50 ms (5 %)"; fi
+    return 0
+}
+
+# The names of the user that the helper's redaction must leave out of a capture, as "kind<TAB>value" lines; the generic words the report keeps and names under 4 characters are left out, since they match ordinary text (a login such as pat is a CPU flag in cpuinfo)
+capture_secrets() {
+    tab=$(printf '\t')
+    while IFS= read -r pair; do
+        name=${pair#*:}
+        lower=$(printf '%s' "$name" | tr 'A-Z' 'a-z')
+        case " $generic " in
+        *" $lower "*) continue ;;
+        esac
+        [ "${#name}" -ge 4 ] || continue
+        case ${pair%%:*} in
+        user) kind="user name" ;;
+        host) kind="host name" ;;
+        *) kind="full name" ;;
+        esac
+        printf '%s%s%s\n' "$kind" "$tab" "$name"
+    done < "$names"
+    case ${HOME:-} in
+    '' | /) ;;
+    *) printf 'home folder%s%s\n' "$tab" "$HOME" ;;
+    esac
+    machine=$(cat /etc/machine-id 2> /dev/null || true)
+    if [ -n "$machine" ]; then printf 'machine id%s%s\n' "$tab" "$machine"; fi
+}
+
+# The kinds of name that an extracted capture holds in its member names, files and link targets, by kind and never by value
+capture_leaks() {
+    tab=$(printf '\t')
+    found=
+    while IFS=$tab read -r kind value; do
+        [ -n "$value" ] || continue
+        if grep -qaF -e "$value" "$tmp/capture.list" || grep -rqaF -e "$value" "$tmp/capture" 2> /dev/null \
+            || find "$tmp/capture" -type l -exec readlink {} + 2> /dev/null | grep -qaF -e "$value"; then
+            case "$found" in
+            *"$kind;"*) ;;
+            *) found="$found$kind;" ;;
+            esac
+        fi
+    done < "$tmp/capture.secrets"
+    printf '%s' "$found" | sed 's/;$//; s/;/, /g'
+}
+
+# The members of the archive against the fixed list, and the extracted archive against the user's names; the report gets counts and kinds, never a member name or a value
+capture_content() {
+    off=$(grep -Evxc 'proc/(stat|meminfo|loadavg|uptime|diskstats|cpuinfo|swaps)|proc/sys/fs/file-nr|proc/pressure/(cpu|memory|io)|proc/self/mountinfo|proc/[0-9]+/(stat|status|cmdline|cgroup|io|exe)' "$tmp/capture.list" || true)
+    if [ "$off" -ne 0 ]; then
+        fail "capture list" "members not on the fixed list: $off of $members"
+        skip "capture redaction" "the archive is not extracted while it holds members off the fixed list"
+        return 0
+    fi
+    pass "capture list" "all $members members are on the fixed list"
+    capture_secrets > "$tmp/capture.secrets"
+    if [ ! -s "$tmp/capture.secrets" ]; then
+        skip "capture redaction" "there is no name of 4 or more characters, home folder or machine id to search for"
+        return 0
+    fi
+    mkdir "$tmp/capture"
+    if ! tar -xf "$archive" -C "$tmp/capture" > /dev/null 2>&1; then
+        fail "capture redaction" "tar could not extract the archive"
+        return 0
+    fi
+    leaks=$(capture_leaks)
+    if [ -z "$leaks" ]; then
+        pass "capture redaction" "no $(cut -f1 "$tmp/capture.secrets" | sort -u | paste -sd, - | sed 's/,/, /g') in the member names, files and link targets"
+    else
+        fail "capture redaction" "found in the capture: $leaks"
+    fi
+    return 0
+}
+
+step_capture() {
+    require_kensa capture || return 0
+    file=$(installed_location "$inst_flag")/files/libexec/kensa-helper
+    if [ ! -x "$file" ]; then
+        fail "capture" "no executable helper at $file"
+        return 0
+    fi
+    archive=$tmp/capture.tar
+    rc=0
+    # --foreground keeps timeout in the process group of the terminal, so an interrupt reaches the capture
+    timeout --foreground 120 nice -n 19 "$file" capture > "$archive" 2> "$tmp/capture.err" < /dev/null 9>&- || rc=$?
+    members=0
+    if [ "$rc" -eq 0 ] && tar -tf "$archive" > "$tmp/capture.list" 2> /dev/null; then
+        members=$(wc -l < "$tmp/capture.list" | tr -d ' ')
+    else
+        : > "$tmp/capture.list"
+    fi
+    if [ "$rc" -eq 124 ]; then
+        fail "capture" "timed out after 120 s"
+    elif [ "$members" -eq 0 ]; then
+        why=$(oneline < "$tmp/capture.err")
+        fail "capture" "exit $rc, and tar lists no members${why:+: $why}"
+    else
+        processes=$(grep -o '^proc/[0-9][0-9]*/' "$tmp/capture.list" | sort -u | wc -l | tr -d ' ')
+        if [ "$processes" -eq 0 ]; then
+            fail "capture" "exit 0, and tar lists $members members, but none of a process (the script's own shell is one)"
+        else
+            pass "capture" "exit 0, and tar lists $members members"
+        fi
+        capture_content
+        info "capture" "$members members, $processes processes, $(wc -c < "$archive" | tr -d ' ') bytes"
+    fi
+    rm -rf "$archive" "$tmp/capture" "$tmp/capture.list" "$tmp/capture.secrets"
+    rc=0
+    timeout --foreground 120 flatpak run --command=/app/libexec/kensa-helper "$app" capture > "$archive" 2> "$tmp/capture.err" < /dev/null 9>&- || rc=$?
+    if [ "$rc" -eq 124 ]; then
+        fail "capture in the sandbox" "timed out after 120 s"
+    elif [ "$rc" -eq 0 ] && tar -tf "$archive" 2> /dev/null | grep -qx 'proc/stat'; then
+        pass "capture in the sandbox" "the helper in the sandbox writes an archive that holds proc/stat"
+    else
+        fail "capture in the sandbox" "no readable archive that holds proc/stat: $(oneline < "$tmp/capture.err")"
+    fi
+    rm -f "$archive"
     return 0
 }
 
@@ -593,7 +803,11 @@ step_restart() {
     if await_hello restart 30 "$before"; then
         read_hello "$log"
         if [ "$h_pid" != "$old" ] && [ "$h_mode" = host ]; then
-            pass "restart" "killed $old, a new helper $h_pid answers in mode host (own file $h_own, host path $h_host)"
+            if samples_after_hello 3 15; then
+                pass "restart" "killed $old, a new helper $h_pid answers in mode host (own file $h_own, host path $h_host); $sample_text"
+            else
+                fail "restart" "killed $old, a new helper $h_pid answers in mode host, but $sample_text"
+            fi
         else
             fail "restart" "killed $old, then the helper $h_pid answers in mode '$h_mode'"
         fi
@@ -640,12 +854,16 @@ step_update() {
     if await_hello "update restart" 30 "$before"; then
         read_hello "$log"
         if [ "$h_pid" != "$old" ] && [ "$h_mode" = host ]; then
-            pass "update restart" "killed $old, a new helper $h_pid answers in mode host (own file $h_own, host path $h_host, version $h_version)"
+            if samples_after_hello 3 15; then
+                pass "update restart" "killed $old, a new helper $h_pid answers in mode host (own file $h_own, host path $h_host, version $h_version); $sample_text"
+            else
+                fail "update restart" "killed $old, a new helper $h_pid answers in mode host, but $sample_text"
+            fi
         else
             fail "update restart" "killed $old, then the helper $h_pid answers in mode '$h_mode'"
         fi
     fi
-    trace=$(tail -n +$((lines + 1)) "$log" | grep 'kensa\.core\.host' | sed 's/^kensa\.core\.host: //' | oneline)
+    trace=$(tail -n +$((lines + 1)) "$log" | grep 'kensa\.core\.host' | grep -v 'the sample [0-9][0-9]* is applied, ' | sed 's/^kensa\.core\.host: //' | oneline)
     info "update launcher" "${trace:-the log has nothing after the kill}"
     stop_kensa
     return 0
@@ -674,6 +892,13 @@ step_grant() {
         else
             fail "grant removed" "expected the missing-grant path and mode sandboxed, got mode '$h_mode': $(host_failure_text "$log")"
         fi
+        if [ "$h_mode" != sandboxed ]; then
+            skip "degraded samples" "the helper runs in mode '$h_mode', not in the sandbox"
+        elif samples_after_hello 3 15; then
+            pass "degraded samples" "the sandboxed helper sends the system totals of the degraded mode: $sample_text"
+        else
+            fail "degraded samples" "$sample_text"
+        fi
     fi
     stop_kensa
     restore_override
@@ -689,7 +914,11 @@ step_grant() {
         route=$(start_route "$log")
         why=$(host_failure_text "$log")
         if [ "$h_mode" = host ] && [ "$route" = file ] && [ -z "$why" ]; then
-            pass "grant restored" "the helper $h_pid is back on the host through its file"
+            if samples_after_hello 3 15; then
+                pass "grant restored" "the helper $h_pid is back on the host through its file; $sample_text"
+            else
+                fail "grant restored" "the helper $h_pid is back on the host through its file, but $sample_text"
+            fi
         else
             fail "grant restored" "mode '$h_mode', start $route: $why"
         fi

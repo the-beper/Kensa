@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import fcntl
+import io
 import os
 from pathlib import Path
 import pwd
@@ -13,6 +14,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import tarfile
 import tempfile
 import time
 import unittest
@@ -24,21 +26,37 @@ APP_ID = "io.github.the_beper.Kensa"
 COMMIT = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 NEW_COMMIT = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 
-# The log lines are the ones src/core/HelperRun.cpp and HostLauncher.cpp write; the helper is a copy of sh named kensa-helper, started by a copy of sh named flatpak-session-helper, as on the host
+# The log lines are the ones src/core/HelperRun.cpp and HostLauncher.cpp write, a sample line every 0.15 s once the hello is out (without the system part when FAKE_NO_SYSTEM is set, none when FAKE_NO_SAMPLES is); the helper is a copy of sh named kensa-helper, started by a copy of sh named flatpak-session-helper, as on the host, and it burns CPU when FAKE_BUSY is set; with FAKE_ENDS Kensa ends 0.3 s after the hello
 FAKE_FLATPAK = """#!/bin/sh
 app=io.github.the_beper.Kensa
 override=$HOME/.local/share/flatpak/overrides/$app
 echo "$*" >> "$FAKE_DIR/calls.log"
 commit=$(cat "$FAKE_DIR/commit" 2>/dev/null || echo "$FAKE_COMMIT")
 say() { echo "kensa.core.host: $*" >&2; }
+sampler() {
+    if [ -n "${FAKE_NO_SAMPLES:-}" ]; then
+        while :; do sleep 1; done
+    fi
+    n=0
+    while :; do
+        sleep 0.15
+        n=$((n + 1))
+        if [ -n "${FAKE_NO_SYSTEM:-}" ]; then say "the sample $n is applied, without the system part"; else say "the sample $n is applied, with the system part"; fi
+    done
+}
 run() {
-    trap 'kill "$session" 2>/dev/null; [ ! -s "$FAKE_DIR/pid" ] || kill -KILL "$(cat "$FAKE_DIR/pid")" 2>/dev/null; exit 0' TERM
+    sampler_pid=
+    body='while :; do sleep 1; done'
+    [ -z "${FAKE_BUSY:-}" ] || body='while :; do :; done'
+    trap 'kill "$sampler_pid" 2>/dev/null; kill "$session" 2>/dev/null; [ ! -s "$FAKE_DIR/pid" ] || kill -KILL "$(cat "$FAKE_DIR/pid")" 2>/dev/null; exit 0' TERM
     if grep -qs 'org.freedesktop.Flatpak=none' "$override"; then
         say "starting the helper on the host through its file"
         say "HostCommand failed: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable"
         say "no helper on the host (NoGrant): running it in the sandbox"
         say "starting the helper in the sandbox"
         say "the helper 4242 answers: version 0.0.1, mode sandboxed, name kensa-helper, own file absent, host path unchecked"
+        sampler &
+        sampler_pid=$!
         while :; do sleep 1; done
     fi
     while :; do
@@ -52,11 +70,20 @@ run() {
         else
             say "starting the helper on the host through its file"
         fi
-        "$FAKE_DIR/flatpak-session-helper" -c '"$1" -c "$3" & echo $! >"$2"; wait' x "$FAKE_DIR/kensa-helper" "$FAKE_DIR/pid" 'while :; do sleep 1; done' &
+        "$FAKE_DIR/flatpak-session-helper" -c '"$1" -c "$3" & echo $! >"$2"; wait' x "$FAKE_DIR/kensa-helper" "$FAKE_DIR/pid" "$body" &
         session=$!
         until [ -s "$FAKE_DIR/pid" ]; do sleep 0.1; done
         say "the helper $(cat "$FAKE_DIR/pid") answers: version 0.0.1, mode host, name kensa-helper, own file $own, host path same"
+        sampler &
+        sampler_pid=$!
+        if [ -n "${FAKE_ENDS:-}" ]; then
+            sleep 0.3
+            kill "$sampler_pid" "$session"
+            kill -KILL "$(cat "$FAKE_DIR/pid")"
+            exit 0
+        fi
         wait "$session"
+        kill "$sampler_pid" 2>/dev/null
     done
 }
 case $1 in
@@ -93,6 +120,10 @@ override)
 run)
     shift
     case "$*" in
+    *--command=/app/libexec/kensa-helper*)
+        [ -z "${FAKE_SANDBOX_FAIL:-}" ] || { echo "the sandbox capture failed" >&2; exit 1; }
+        exec "$FAKE_DIR/deploy-$commit/files/libexec/kensa-helper" capture
+        ;;
     *--command=flatpak-spawn*)
         while [ "$1" != --host ]; do shift; done
         shift
@@ -125,6 +156,14 @@ kill)
 esac
 """
 
+# The helper of the installed deploy: it answers capture with the archive the test prepared, and refuses a terminal as the real one does
+FAKE_DEPLOY_HELPER = """#!/bin/sh
+[ "$1" = capture ] || exit 2
+[ ! -t 1 ] || exit 3
+[ -z "${FAKE_CAPTURE_EXIT:-}" ] || { echo "the capture failed" >&2; exit "$FAKE_CAPTURE_EXIT"; }
+cat "$FAKE_DIR/capture.tar"
+"""
+
 FAKE_SPIKES = """#!/bin/sh
 case $1 in
 spike-units) printf 'units=3\\nactive_state.active=2\\nwatch_seconds=5\\nunit_new=1\\nunit_removed=0\\nproperties_changed=2\\n' ;;
@@ -137,6 +176,21 @@ FAKE_SYSTEMCTL = """#!/bin/sh
 [ -z "${FAKE_LEFT:-}" ] || echo "kensa-spike-1.service loaded failed failed Kensa spike"
 """
 
+# The account of the user, with a full name that the redaction check can look for
+FAKE_GETENT = """#!/bin/sh
+echo "$2:x:1000:1000:Fiona Quillfeather,,,:/home/$2:/bin/sh"
+"""
+
+
+# What a capture holds on a host that leaks nothing
+CLEAN_CAPTURE = {
+    "proc/stat": b"cpu  1 2 3 4\n",
+    "proc/meminfo": b"MemTotal:       16318464 kB\n",
+    "proc/1/stat": b"1 (proc1) S 0 1 1 0\n",
+    "proc/1/cmdline": b"/usr/bin/proc1\0xxxx",
+}
+CLEAN_LINKS = {"proc/1/exe": "/usr/bin/proc1"}
+
 
 def unprivileged() -> dict[str, int]:
     """The arguments that run a child as `nobody` when the test itself is root, since the script refuses root."""
@@ -147,6 +201,16 @@ def unprivileged() -> dict[str, int]:
         return {"user": entry.pw_uid, "group": entry.pw_gid}
     except KeyError:
         return {"user": 65534, "group": 65534}
+
+
+def searchable(name: str) -> bool:
+    """Whether the script looks for this name in a capture: 4 characters or more, and not a generic word that its report keeps."""
+    generic = {"user", "users", "admin", "test", "kensa", "flatpak", "localhost", "linux"}
+    os_release = Path("/etc/os-release") if Path("/etc/os-release").exists() else Path("/usr/lib/os-release")
+    found = re.search(r"^ID=\"?([^\"\n]*)", os_release.read_text(encoding="utf-8"), re.MULTILINE) if os_release.exists() else None
+    if found:
+        generic.add(found.group(1).lower())
+    return len(name) >= 4 and name.lower() not in generic
 
 
 def executables_under(directory: Path) -> list[str]:
@@ -182,14 +246,31 @@ class Base(unittest.TestCase):
         assert sh is not None
         for name in ("kensa-helper", "flatpak-session-helper"):
             shutil.copy(sh, self.fake / name)
-        for name, text in (("flatpak", FAKE_FLATPAK), ("pkexec", FAKE_PKEXEC), ("systemctl", FAKE_SYSTEMCTL), ("spikes-helper", FAKE_SPIKES)):
+        for name, text in (("flatpak", FAKE_FLATPAK), ("pkexec", FAKE_PKEXEC), ("systemctl", FAKE_SYSTEMCTL), ("getent", FAKE_GETENT), ("spikes-helper", FAKE_SPIKES)):
             (self.fake / name).write_text(text, encoding="utf-8")
             (self.fake / name).chmod(0o755)
         helper = self.fake / f"deploy-{COMMIT}/files/libexec/kensa-helper"
         helper.parent.mkdir(parents=True)
-        shutil.copy(sh, helper)
+        helper.write_text(FAKE_DEPLOY_HELPER, encoding="utf-8")
+        helper.chmod(0o755)
+        self.write_capture(CLEAN_CAPTURE, CLEAN_LINKS)
         self.bundle = self.base / "Kensa.flatpak"
         self.bundle.write_bytes(b"bundle")
+
+    def write_capture(self, files: dict[str, bytes], links: dict[str, str]) -> None:
+        """The ustar archive that the fake helper of the deploy writes for capture."""
+        with tarfile.open(self.fake / "capture.tar", "w", format=tarfile.USTAR_FORMAT) as archive:
+            for name, data in files.items():
+                member = tarfile.TarInfo(name)
+                member.size = len(data)
+                member.mode = 0o644
+                archive.addfile(member, io.BytesIO(data))
+            for name, target in links.items():
+                member = tarfile.TarInfo(name)
+                member.type = tarfile.SYMTYPE
+                member.linkname = target
+                member.mode = 0o777
+                archive.addfile(member)
 
     def hand_over(self) -> None:
         """Gives the whole tree to the user the script runs as, when that is not this one."""
@@ -214,9 +295,9 @@ class Base(unittest.TestCase):
         self.hand_over()
         return subprocess.run([str(script), *args], env=self.environment(**extra), input=stdin, capture_output=True, text=True, check=False, timeout=180, **unprivileged())
 
-    def check(self, *args: str, stdin: str = "", **extra: str) -> subprocess.CompletedProcess[str]:
+    def check(self, *args: str, stdin: str = "", script: Path = SCRIPT, **extra: str) -> subprocess.CompletedProcess[str]:
         """A run that must leave nothing behind: no process of the fakes, no temporary folder, no lock, no modifying call that is not for the user."""
-        result = self.script("--report", str(self.report), *args, stdin=stdin, **extra)
+        result = self.script("--report", str(self.report), *args, stdin=stdin, script=script, **extra)
         self.assertEqual(executables_under(self.fake), [], "a fake helper or session helper was left running")
         self.assertEqual(list(self.scratch.iterdir()), [], "the script left its temporary directory behind")
         self.assertTrue(self.lock_is_free(), "the script left its lock held")
@@ -312,8 +393,12 @@ class FakeFlatpak(Base):
             "PASS  helper comm: kensa-helper",
             "PASS  helper parent: flatpak-session",
             "PASS  restart: killed ",
+            "INFO  helper start: ",
         ):
             self.assertIn(expected, report)
+        self.assertRegex(report, r"PASS  samples: \d+ samples with the system part came within [\d.]+ s after the hello was seen")
+        self.assertRegex(report, r"PASS  helper CPU: [\d.]+ ms per sample over \d+ samples, [\d.]+ % of one core at one sample a second")
+        self.assertRegex(report, r"PASS  restart: .*; \d+ samples with the system part came within")
         self.assertRegex(report, r"PASS  hello: the helper \d+ answers: version 0.0.1, mode host, name kensa-helper, own file closed, host path same")
         self.assertRegex(report, r"PASS  helper descriptors: none of its \d+ descriptors")
         self.assertIn("0 check(s) failed; the report is in ~/report.txt", report)
@@ -327,6 +412,36 @@ class FakeFlatpak(Base):
         report = self.text()
         self.assertRegex(report, r"FAIL  start through the file: .*fell back to the app path.*AccessDenied: denied by policy")
         self.assertRegex(report, r"FAIL  hello: .*own file 'absent' \(want closed\); the log says: .*AccessDenied")
+
+    def test_samples_without_the_system_part_fail_and_skip_the_cpu_check(self) -> None:
+        result = self.check("--only", "start", FAKE_NO_SYSTEM="1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        report = self.text()
+        self.assertIn("FAIL  samples: the samples came without the system part", report)
+        self.assertIn("SKIP  helper CPU: no samples with the system part to count", report)
+
+    def test_a_helper_that_burns_cpu_fails_the_cpu_check(self) -> None:
+        result = self.check("--only", "start", FAKE_BUSY="1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertRegex(self.text(), r"FAIL  helper CPU: [\d.]+ ms per sample over \d+ samples, [\d.]+ % of one core at one sample a second, over the limit of 50 ms \(5 %\)")
+
+    def test_no_sample_within_the_wait_fails_the_samples_check(self) -> None:
+        """The wait of 15 s is cut to 2 s in a copy of the script, which keeps the test short."""
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("samples_after_hello 5 15", source)
+        copy = self.base / "short-wait.sh"
+        copy.write_text(source.replace("samples_after_hello 5 15", "samples_after_hello 5 2"), encoding="utf-8")
+        copy.chmod(0o755)
+        result = self.check("--only", "start", script=copy, FAKE_NO_SAMPLES="1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        report = self.text()
+        self.assertIn("FAIL  samples: only 0 of 5 samples with the system part came within 2 s after the hello was seen", report)
+        self.assertIn("SKIP  helper CPU: no samples with the system part to count", report)
+
+    def test_kensa_ending_during_the_wait_fails_the_samples_check(self) -> None:
+        result = self.check("--only", "start", FAKE_ENDS="1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertRegex(self.text(), r"FAIL  samples: Kensa ended after \d+ of 5 samples with the system part")
 
     def test_a_kensa_that_already_runs_is_not_started_over(self) -> None:
         result = self.check("--only", "start", FAKE_RUNNING="1")
@@ -351,13 +466,132 @@ class FakeFlatpak(Base):
         report = self.text()
         self.assertRegex(report, r"PASS  grant removed: .*\(org.freedesktop.DBus.Error.ServiceUnknown\).*mode sandboxed")
         self.assertIn("PASS  override restored: the file of the user override is as it was", report)
-        self.assertRegex(report, r"PASS  grant restored: the helper \d+ is back on the host through its file")
+        self.assertRegex(report, r"PASS  grant restored: the helper \d+ is back on the host through its file; \d+ samples with the system part")
+        self.assertRegex(report, r"PASS  degraded samples: the sandboxed helper sends the system totals of the degraded mode: \d+ samples with the system part came within")
 
     def test_the_grant_step_removes_an_override_that_was_not_there(self) -> None:
         result = self.check("--only", "grant")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(self.override.exists())
         self.assertIn("PASS  override restored: there was no user override and there is none now", self.text())
+
+    def test_capture_passes_and_does_not_start_kensa(self) -> None:
+        result = self.check("--only", "capture")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.text()
+        for expected in (
+            "PASS  capture: exit 0, and tar lists 5 members",
+            "PASS  capture list: all 5 members are on the fixed list",
+            "INFO  capture: 5 members, 1 processes, ",
+            "PASS  capture in the sandbox: ",
+        ):
+            self.assertIn(expected, report)
+        self.assertRegex(report, r"PASS  capture redaction: no .* in the member names, files and link targets")
+        self.assertNotIn("SKIP", report)
+        calls = (self.fake / "calls.log").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([call for call in calls if call.startswith("run ") and "--command=/app/libexec/kensa-helper" not in call], [])
+        self.assertEqual(len([call for call in calls if call.startswith("run ")]), 1)
+
+    def test_a_member_off_the_fixed_list_fails_the_list_check_without_its_name_and_skips_the_extraction(self) -> None:
+        self.write_capture({**CLEAN_CAPTURE, "proc/net/dev": b"lo: 1\n"}, CLEAN_LINKS)
+        result = self.check("--only", "capture")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        report = self.text()
+        self.assertIn("FAIL  capture list: members not on the fixed list: 1 of 6", report)
+        self.assertIn("PASS  capture: exit 0, and tar lists 6 members", report)
+        self.assertIn("SKIP  capture redaction: the archive is not extracted while it holds members off the fixed list", report)
+        self.assertNotIn("net/dev", report + result.stdout)
+
+    def test_a_capture_that_exits_non_zero_fails(self) -> None:
+        result = self.check("--only", "capture", FAKE_CAPTURE_EXIT="7")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        report = self.text()
+        self.assertIn("FAIL  capture: exit 7, and tar lists no members: the capture failed", report)
+        self.assertNotIn("capture list", report)
+
+    def test_an_archive_that_tar_cannot_read_fails_without_the_text_of_tar(self) -> None:
+        (self.fake / "capture.tar").write_bytes(b"not a tar archive\n" * 200)
+        result = self.check("--only", "capture")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        report = self.text()
+        self.assertRegex(report, r"(?m)^FAIL  capture: exit 0, and tar lists no members$")
+        self.assertNotIn("tar:", report + result.stdout)
+
+    def test_an_archive_without_a_process_fails(self) -> None:
+        self.write_capture({"proc/stat": b"cpu  1 2 3 4\n", "proc/meminfo": b"MemTotal:       16318464 kB\n"}, {})
+        result = self.check("--only", "capture")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("FAIL  capture: exit 0, and tar lists 2 members, but none of a process", self.text())
+
+    def test_a_missing_helper_file_fails_the_capture(self) -> None:
+        (self.fake / f"deploy-{COMMIT}/files/libexec/kensa-helper").unlink()
+        result = self.check("--only", "capture")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("FAIL  capture: no executable helper at ", self.text())
+
+    def test_a_capture_that_times_out_says_so(self) -> None:
+        slow = self.base / "slow"
+        slow.mkdir()
+        (slow / "timeout").write_text("#!/bin/sh\nexit 124\n", encoding="utf-8")
+        (slow / "timeout").chmod(0o755)
+        result = self.check("--only", "capture", PATH=f"{slow}:{self.fake}:{os.environ['PATH']}")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        report = self.text()
+        self.assertIn("FAIL  capture: timed out after 120 s", report)
+        self.assertIn("FAIL  capture in the sandbox: timed out after 120 s", report)
+
+    def test_a_failed_capture_in_the_sandbox_fails_that_check_only(self) -> None:
+        result = self.check("--only", "capture", FAKE_SANDBOX_FAIL="1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        report = self.text()
+        self.assertIn("PASS  capture: exit 0, and tar lists 5 members", report)
+        self.assertIn("PASS  capture redaction: ", report)
+        self.assertIn("FAIL  capture in the sandbox: no readable archive that holds proc/stat: the sandbox capture failed", report)
+
+    def assert_leak(self, kind: str, value: str, *placeholders: str) -> None:
+        """A capture that holds the value in a file: the redaction check fails at the kind, and neither the value nor what the report writes in its place reaches the report or the terminal."""
+        self.write_capture({**CLEAN_CAPTURE, "proc/1/cmdline": f"/usr/bin/{value}\0xxxx".encode()}, CLEAN_LINKS)
+        result = self.check("--only", "capture")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        for shown in (self.text(), result.stdout):
+            self.assertRegex(shown, rf"(?m)^FAIL  capture redaction: found in the capture: {kind}$")
+            for hidden in (value, *placeholders):
+                self.assertNotIn(hidden, shown)
+
+    def test_the_user_name_in_a_member_fails_the_redaction_check_without_being_printed(self) -> None:
+        name = pwd.getpwuid(unprivileged().get("user", os.geteuid())).pw_name
+        if not searchable(name):
+            self.skipTest(f"the user name is a generic word or too short for the check ({len(name)} characters)")
+        self.assert_leak("user name", name, "<user>")
+
+    def test_the_host_name_in_a_member_fails_the_redaction_check_without_being_printed(self) -> None:
+        host = Path("/proc/sys/kernel/hostname").read_text(encoding="utf-8").strip()
+        if not searchable(host):
+            self.skipTest(f"the host name is a generic word or too short for the check ({len(host)} characters)")
+        self.assert_leak("host name", host, "<host>")
+
+    def test_the_machine_id_in_a_member_fails_the_redaction_check_without_being_printed(self) -> None:
+        path = Path("/etc/machine-id")
+        machine = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+        if not machine:
+            self.skipTest("this host has no machine id")
+        self.assert_leak("machine id", machine, "<machine-id>")
+
+    def test_the_full_name_in_a_member_fails_the_redaction_check_without_being_printed(self) -> None:
+        self.assert_leak("full name", "Quillfeather", "<name>", "Fiona")
+
+    def test_the_home_folder_in_a_file_or_a_link_fails_the_redaction_check(self) -> None:
+        for where, files, links in (
+            ("file", {**CLEAN_CAPTURE, "proc/1/cmdline": f"{self.home}/bin/tool\0xxxx".encode()}, CLEAN_LINKS),
+            ("link", CLEAN_CAPTURE, {"proc/1/exe": f"{self.home}/bin/tool"}),
+        ):
+            with self.subTest(where=where):
+                self.write_capture(files, links)
+                result = self.check("--only", "capture")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                for shown in (self.text(), result.stdout):
+                    self.assertRegex(shown, r"(?m)^FAIL  capture redaction: found in the capture: home folder$")
+                    self.assertNotIn(str(self.home), shown)
 
     def test_an_override_left_by_an_interrupted_run_is_refused_and_kept(self) -> None:
         left = "[Session Bus Policy]\norg.freedesktop.Flatpak=none\n"
@@ -462,7 +696,7 @@ class FakeFlatpak(Base):
             "INFO  update launcher: ",
         ):
             self.assertIn(expected, report)
-        self.assertRegex(report, r"PASS  update restart: killed \d+, a new helper \d+ answers in mode host")
+        self.assertRegex(report, r"PASS  update restart: killed \d+, a new helper \d+ answers in mode host.*; \d+ samples with the system part came within")
 
 
 if __name__ == "__main__":
