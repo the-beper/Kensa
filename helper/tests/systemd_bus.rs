@@ -190,10 +190,8 @@ impl Bus {
     fn start(name: &str, hang: bool, job_result: &'static str) -> Self {
         let dir = std::env::temp_dir().join(format!("kensa-bus-{}-{name}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let address = format!(
-            "unix:abstract=kensa-helper-it-{}-{name}",
-            std::process::id()
-        );
+        // A socket file, not an abstract name: abstract names live in the network namespace, which build/build-env.sh shares with the host and other containers (--network=host), where PIDs repeat
+        let address = format!("unix:path={}", dir.join("bus").display());
         let conf = dir.join("bus.conf");
         fs::write(
             &conf,
