@@ -33,6 +33,38 @@ QStringList shownTexts(const Ui &ui)
     }
     return shown;
 }
+
+// What lies over what on the start page, or out of the window, one line per problem with the rectangles
+QStringList startPageOverlaps(const Ui &ui, const QQuickItem *box, const QQuickItem *placeholder,
+                              const QQuickItem *state, const QQuickItem *totals)
+{
+    const auto text = [](const QRectF &rect) {
+        return QStringLiteral("%1,%2 %3x%4")
+            .arg(rect.x())
+            .arg(rect.y())
+            .arg(rect.width())
+            .arg(rect.height());
+    };
+    QStringList problems;
+    const auto apart = [&](const char *name, const QQuickItem *a, const char *other,
+                           const QQuickItem *b) {
+        if (a->isVisible() && b->isVisible() && sceneRect(a).intersects(sceneRect(b)))
+            problems << QStringLiteral("%1 %2 lies over %3 %4")
+                            .arg(QLatin1String(name), text(sceneRect(a)), QLatin1String(other),
+                                 text(sceneRect(b)));
+    };
+    apart("the box", box, "the placeholder", placeholder);
+    apart("the state line", state, "the placeholder", placeholder);
+    apart("the state line", state, "the box", box);
+    apart("the totals", totals, "the box", box);
+    apart("the totals", totals, "the state line", state);
+    apart("the totals", totals, "the placeholder", placeholder);
+    const QRectF window(QPointF(0, 0), QSizeF(ui.window->size()));
+    if (!window.contains(sceneRect(totals)))
+        problems << QStringLiteral("the totals %1 do not fit the window %2")
+                        .arg(text(sceneRect(totals)), text(window));
+    return problems;
+}
 } // namespace
 
 class TestUiHelper : public UiTestCase {
@@ -253,23 +285,18 @@ class TestUiHelper : public UiTestCase {
         QVERIFY(ui.opensWindowOfSize(size.width(), size.height()));
         QTRY_VERIFY2(pageWidthProblems(ui).isEmpty(),
                      qPrintable(pageWidthProblems(ui).join(QLatin1Char('\n'))));
-        // Nothing of the box, the placeholder and the state line lies over another
         const QQuickItem *box = ui.item(QStringLiteral("helperMessage"));
         const QQuickItem *placeholder = ui.item(QStringLiteral("startPlaceholder"));
         const QQuickItem *state = ui.item(QStringLiteral("helperState"));
         QVERIFY(box && placeholder && state);
-        QTRY_VERIFY(!placeholder->isVisible()
-                    || !sceneRect(box).intersects(sceneRect(placeholder)));
-        QVERIFY(!placeholder->isVisible() || !sceneRect(state).intersects(sceneRect(placeholder)));
-        QVERIFY(!sceneRect(state).intersects(sceneRect(box)));
-        // The totals stay in the degraded mode: inside the window, clear of the box, the state line and the placeholder
+        // The totals stay in the degraded mode, and nothing of the box, the state line, the placeholder and the totals lies over another or out of the window
         QTRY_VERIFY(totalsShow(ui));
         const QQuickItem *totals = ui.item(QStringLiteral("systemTotals"));
-        const QRectF window(QPointF(0, 0), QSizeF(ui.window->size()));
-        QTRY_VERIFY2(window.contains(sceneRect(totals)), "the totals do not fit the window");
-        QVERIFY(!sceneRect(totals).intersects(sceneRect(box)));
-        QVERIFY(!sceneRect(totals).intersects(sceneRect(state)));
-        QVERIFY(!placeholder->isVisible() || !sceneRect(totals).intersects(sceneRect(placeholder)));
+        // The placeholder hides when it and the totals do not fit, and the totals' height settles a polish pass after they appear, so the checks wait for the layout
+        QTRY_VERIFY2(
+            startPageOverlaps(ui, box, placeholder, state, totals).isEmpty(),
+            qPrintable(
+                startPageOverlaps(ui, box, placeholder, state, totals).join(QLatin1Char('\n'))));
     }
 };
 
