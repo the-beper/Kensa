@@ -43,7 +43,8 @@ is_image_input() {
 }
 
 if [ "${EVENT_NAME:-}" = schedule ]; then
-    : # the weekly run is only `deny` (ci.yml starts it by the event): nothing else is selected
+    # The weekly run is `deny` and the long `check`, both on the code flag: no packaging, images or gates
+    code=true
 elif [ "${EVENT_NAME:-}" != pull_request ]; then
     code=true
     packaging=true

@@ -597,7 +597,7 @@ mod tests {
         ];
         const HEADS: &[&[u8]] = &[b"cpu", b"cpu", b"cpu0", b"CPU", b"", b"cp", b"cpu1"];
         const SEPARATORS: &[&[u8]] = &[b" ", b"  ", b"\t"];
-        let mut noise = Noise(0x3c6e_f372_fe94_f82b);
+        let mut noise = Noise::seeded(0x3c6e_f372_fe94_f82b);
         for round in 0..fuzz_rounds(20_000) {
             // Plain and broken decimals against an independent computation
             let token = noise.token(b"00112233445566778899..+-x", 20);

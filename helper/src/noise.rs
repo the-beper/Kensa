@@ -1,10 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Kensa contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The random input of the tests that feed noise to parsers and decoders: a fixed seed, a small linear congruential generator, and rounds that `KENSA_FUZZ_ROUNDS` multiplies for a long run by hand
+//! The random input of the tests that feed noise to parsers and decoders: a fixed seed that `KENSA_FUZZ_SEED` changes for a new run, a small linear congruential generator, and rounds that `KENSA_FUZZ_ROUNDS` multiplies for a long run
 
-pub struct Noise(pub u64);
+pub struct Noise(u64);
 
 impl Noise {
+    /// The generator of a test with its own `base` seed, mixed with `KENSA_FUZZ_SEED` as in `tests/Noise.h`: the same value draws the same inputs, and 0 (unset or not a whole number) leaves `base` unchanged
+    pub fn seeded(base: u64) -> Self {
+        let text = std::env::var("KENSA_FUZZ_SEED").ok();
+        Self(base ^ run_seed(text.as_deref()).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+    }
+
     pub fn draw(&mut self) -> u64 {
         self.0 = self
             .0
@@ -32,7 +38,13 @@ impl Noise {
     }
 }
 
-/// Rounds of a random-input test, times the optional `KENSA_FUZZ_ROUNDS` for a long run by hand: clamped to 1 to 10000, and 1 when it is unset or not a whole number, as in `tests/Noise.h`
+/// The run number of `KENSA_FUZZ_SEED`: a non-negative whole number, with surrounding spaces ignored as `tests/Noise.h` does, and 0 for anything else, which keeps the fixed seeds
+fn run_seed(text: Option<&str>) -> u64 {
+    text.and_then(|text| text.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+/// Rounds of a random-input test, times the optional `KENSA_FUZZ_ROUNDS` for a long run: clamped to 1 to 10000, and 1 when it is unset or not a whole number, as in `tests/Noise.h`
 pub fn fuzz_rounds(base: u32) -> u32 {
     let factor = std::env::var("KENSA_FUZZ_ROUNDS")
         .ok()
@@ -54,4 +66,28 @@ pub fn assemble<P: AsRef<[u8]>>(noise: &mut Noise, pieces: &[P], max: usize) -> 
         }
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_seed;
+
+    #[test]
+    fn an_unset_or_invalid_seed_keeps_the_fixed_seeds() {
+        for text in [
+            None,
+            Some(""),
+            Some("x"),
+            Some("-1"),
+            Some("18446744073709551616"),
+        ] {
+            assert_eq!(run_seed(text), 0, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_whole_number_is_the_seed_with_spaces_ignored() {
+        assert_eq!(run_seed(Some("7")), 7);
+        assert_eq!(run_seed(Some(" 7 ")), 7);
+    }
 }

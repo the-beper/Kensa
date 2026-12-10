@@ -260,7 +260,7 @@ mod tests {
             "btime -5",
             "btime 99999999999999999999",
         ];
-        let mut noise = Noise(0x6a09_e667_f3bc_c908);
+        let mut noise = Noise::seeded(0x6a09_e667_f3bc_c908);
         for round in 0..fuzz_rounds(20_000) {
             // A `proc` mount decides by its last occurrence, whichever of its two option lists holds the option
             let mut text = Vec::new();

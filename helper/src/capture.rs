@@ -2067,7 +2067,7 @@ mod tests {
         const SHOWN: &[&[u8]] = &[b"", b"bash", b"systemd", b"a\tb", b"if1"];
         let long = [b'y'; 300];
         let cmdline_pieces: Vec<&[u8]> = CMDLINE.iter().copied().chain([long.as_slice()]).collect();
-        let mut noise = Noise(0x1d87_2b41_5f0c_e6a3);
+        let mut noise = Noise::seeded(0x1d87_2b41_5f0c_e6a3);
         for round in 0..fuzz_rounds(6000) {
             let stat = assemble(&mut noise, STAT, 14);
             if let Some(parts) = split_stat(&stat) {

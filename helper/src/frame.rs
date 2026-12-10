@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn garbage_is_an_error_and_never_a_panic() {
-        let mut noise = Noise(0x9e37_79b9_7f4a_7c15);
+        let mut noise = Noise::seeded(0x9e37_79b9_7f4a_7c15);
         for round in 0..fuzz_rounds(2000) {
             let body = noise.bytes((round % 64) as usize);
             let mut stream = (body.len() as u32).to_le_bytes().to_vec();
