@@ -255,6 +255,14 @@ release_stopped() {
     [ "$there" = 1 ]
 }
 running_instance() { fpc ps --columns=application 2> /dev/null | grep -qx "$app"; }
+# Waits up to SECONDS while the session lists an instance of Kensa: 0 when it lists none; an instance that just ended (Kensa, or a flatpak run --command such as the capture in the sandbox) stays listed for a moment
+no_instance_within() {
+    ni_from=$(now)
+    while running_instance; do
+        if calc -v seconds="$(elapsed "$ni_from")" -v limit="$1" 'BEGIN { exit !(seconds >= limit) }'; then return 1; fi
+        sleep 0.2
+    done
+}
 reap_kensa() {
     if [ -n "$kensa_pid" ]; then wait "$kensa_pid" 2> /dev/null || true; fi
     kensa_pid=
@@ -321,12 +329,7 @@ stop_kensa() {
     # A second launch hands over to a running instance, so the next start waits until the session has none
     if [ "$kensa_started" = 1 ]; then
         kensa_started=0
-        n=0
-        while running_instance && [ "$n" -lt 8 ]; do
-            sleep 1
-            n=$((n + 1))
-        done
-        if running_instance; then
+        if ! no_instance_within 8; then
             fpc kill "$app" > /dev/null 2>&1 || true
             sleep 1
             if running_instance; then echo "Kensa is still running: run flatpak kill $app" >&2; fi
@@ -448,7 +451,8 @@ windowed() { [ "$visual" = 1 ] && { [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DIS
 start_kensa() {
     log=$tmp/kensa-$1.log
     : > "$log"
-    if running_instance; then
+    if running_instance; then note "Kensa is listed in this session: waiting up to 8 s for it to end"; fi
+    if ! no_instance_within 8; then
         fail "$1" "Kensa is already running in this session, and a second launch would hand over to it: close it and run again"
         return 1
     fi

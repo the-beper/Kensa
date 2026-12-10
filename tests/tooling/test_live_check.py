@@ -26,13 +26,14 @@ APP_ID = "io.github.the_beper.Kensa"
 COMMIT = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 NEW_COMMIT = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 
-# The log lines are the ones src/core/HelperRun.cpp and HostLauncher.cpp write, a sample line every 0.15 s once the hello is out (without the system part when FAKE_NO_SYSTEM is set, none when FAKE_NO_SAMPLES is); the helper is a copy of sh named kensa-helper, started by a copy of sh named flatpak-session-helper, as on the host, and it burns CPU when FAKE_BUSY is set; with FAKE_ENDS Kensa ends 0.3 s after the hello; flatpak kill ends the app, and its helper with it unless FAKE_HELPER_STAYS is set, and does nothing when FAKE_KILL_NOOP is; FAKE_HANG says what the app does with a stopped helper (see watch); with FAKE_STALE_HUNG the app logs a Hung failure before its first hello, with FAKE_FAIL_LINE a failure line before the first sample of a helper that goes on; with FAKE_NO_RESTART a helper that ends is not replaced; FAKE_SANDBOXED runs the helper in the sandbox as a missing grant does, and FAKE_GRANT_FAIL makes the override that gives the grant back fail
+# The log lines are the ones src/core/HelperRun.cpp and HostLauncher.cpp write, a sample line every 0.15 s once the hello is out (without the system part when FAKE_NO_SYSTEM is set, none when FAKE_NO_SAMPLES is); the helper is a copy of sh named kensa-helper, started by a copy of sh named flatpak-session-helper, as on the host, and it burns CPU when FAKE_BUSY is set; with FAKE_ENDS Kensa ends 0.3 s after the hello; flatpak kill ends the app, and its helper with it unless FAKE_HELPER_STAYS is set, and does nothing when FAKE_KILL_NOOP is; FAKE_HANG says what the app does with a stopped helper (see watch); with FAKE_STALE_HUNG the app logs a Hung failure before its first hello, with FAKE_FAIL_LINE a failure line before the first sample of a helper that goes on; with FAKE_NO_RESTART a helper that ends is not replaced; FAKE_SANDBOXED runs the helper in the sandbox as a missing grant does, and FAKE_GRANT_FAIL makes the override that gives the grant back fail; after a run --command, ps keeps listing the app for its next FAKE_LINGER calls, as Flatpak lists an instance for a moment after its exit
 FAKE_FLATPAK = """#!/bin/sh
 app=io.github.the_beper.Kensa
 override=$HOME/.local/share/flatpak/overrides/$app
 echo "$*" >> "$FAKE_DIR/calls.log"
 commit=$(cat "$FAKE_DIR/commit" 2>/dev/null || echo "$FAKE_COMMIT")
 say() { echo "kensa.core.host: $*" >&2; }
+linger() { [ -z "${FAKE_LINGER:-}" ] || echo "$FAKE_LINGER" > "$FAKE_DIR/linger"; }
 stop_app() {
     rm -f "$FAKE_DIR/app.pid"
     kill "$sampler_pid" 2>/dev/null
@@ -132,6 +133,12 @@ case $1 in
 ps)
     echo Application
     [ -z "${FAKE_RUNNING:-}" ] || echo "$app"
+    left=$(cat "$FAKE_DIR/linger" 2>/dev/null || echo 0)
+    if [ "$left" -gt 0 ]; then
+        echo "$app"
+        echo $((left - 1)) > "$FAKE_DIR/linger"
+        echo "$app" >> "$FAKE_DIR/lingered"
+    fi
     ;;
 kill)
     [ -z "${FAKE_KILL_NOOP:-}" ] || exit 0
@@ -172,7 +179,10 @@ run)
     case "$*" in
     *--command=/app/libexec/kensa-helper*)
         [ -z "${FAKE_SANDBOX_FAIL:-}" ] || { echo "the sandbox capture failed" >&2; exit 1; }
-        exec "$FAKE_DIR/deploy-$commit/files/libexec/kensa-helper" capture
+        rc=0
+        "$FAKE_DIR/deploy-$commit/files/libexec/kensa-helper" capture || rc=$?
+        linger
+        exit "$rc"
         ;;
     *--command=flatpak-spawn*)
         while [ "$1" != --host ]; do shift; done
@@ -591,11 +601,23 @@ class FakeFlatpak(Base):
         self.assertIn("SKIP  helper exit: the helper runs in mode 'sandboxed', not on the host", report)
         self.assertIn(f"kill {APP_ID}", self.calls())
 
+    def test_an_instance_listed_after_the_sandbox_capture_does_not_block_the_next_start(self) -> None:
+        result = self.check("--only", "start,capture,restart", FAKE_LINGER="5")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.text()
+        self.assertIn("PASS  capture in the sandbox: ", report)
+        self.assertRegex(report, r"PASS  restart: killed \d+, a new helper \d+ answers in mode host")
+        self.assertNotIn("already running", report)
+        self.assertEqual(len((self.fake / "lingered").read_text(encoding="utf-8").splitlines()), 5, "flatpak ps never listed the ended capture")
+
     def test_a_kensa_that_already_runs_is_not_started_over(self) -> None:
-        result = self.check("--only", "start", FAKE_RUNNING="1")
+        """The wait of 8 s for the instance to end is cut to 1 s in a copy of the script."""
+        copy = self.shortened(('    if ! no_instance_within 8; then\n        fail "$1"', '    if ! no_instance_within 1; then\n        fail "$1"'))
+        result = self.check("--only", "start", script=copy, FAKE_RUNNING="1")
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("FAIL  start: Kensa is already running", self.text())
+        self.assertIn("FAIL  start: Kensa is already running in this session, and a second launch would hand over to it: close it and run again", self.text())
         calls = (self.fake / "calls.log").read_text(encoding="utf-8").splitlines()
+        self.assertGreater(len([call for call in calls if call.startswith("ps ")]), 1, "the script did not wait for the instance to end")
         self.assertEqual([call for call in calls if call.startswith(("run ", "kill "))], [], "the script must not start or kill a Kensa that already runs")
 
     def test_a_bundle_is_installed_for_the_user_only(self) -> None:
