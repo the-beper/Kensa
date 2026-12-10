@@ -54,6 +54,7 @@ qt_add_library(kensa_core STATIC
     src/core/FlatpakInfo.cpp
     src/core/HelperClient.cpp
     src/core/HelperRun.cpp
+    src/core/HistoryStore.cpp
     src/core/HostCall.cpp
     src/core/HostLauncher.cpp
     src/core/SystemTotals.cpp
@@ -73,6 +74,9 @@ qt_add_qml_module(kensa_ui
     # The import path of the build tree is its root: Qt wants the module's own folder to end in its URI
     OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/org/kde/kensa
     SOURCES
+        src/ui/HistoryGeometry.cpp
+        src/ui/HistoryGraph.cpp
+        src/ui/HistoryQml.h
         src/ui/HostLauncherQml.h
         src/ui/ReturnPressesButtons.cpp
         src/ui/ReturnPressesButtons.h
@@ -93,17 +97,14 @@ foreach(autogen_target kensa_protocol kensa_ui kensa_uiplugin)
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${autogen_target}_autogen/include)
 endforeach()
 
-# The prototypes of the process tree and of the graph of many series, with their pages and the fake feed that the hidden --prototype option opens: for development and the tests, off in the Flatpak
+# The prototype pages of the process tree and of the graph of many series, their models and the fake feed that the hidden --prototype option opens: for development and the tests, off in the Flatpak
 option(KENSA_PROTOTYPES "Build the prototype pages, their models and the fake feed" ON)
 if(KENSA_PROTOTYPES)
     target_sources(kensa_ui PRIVATE
         src/core/AppTreeModel.cpp
         src/core/FakeProcessSource.cpp
-        src/core/HistoryStore.cpp
         src/core/ProcessStore.cpp
         src/core/SortProxy.cpp
-        src/ui/HistoryGeometry.cpp
-        src/ui/HistoryGraph.cpp
         src/ui/PrototypeFeed.cpp
         src/ui/PrototypeQml.h
     )
@@ -200,8 +201,9 @@ if(BUILD_TESTING)
     if(KENSA_PROTOTYPES)
         kensa_add_test(ui_prototypes OFFSCREEN I18N LIBS ${ui_test_libs})
         kensa_add_test(models LIBS kensa_ui Qt6::Test)
-        kensa_add_test(history_graph OFFSCREEN LIBS kensa_ui kensa_uiplugin Qt6::Test Qt6::Gui Qt6::Quick Qt6::Qml)
     endif()
+    # The graph is product code, and its benchmark carries the label that the Bench workflow selects
+    kensa_add_test(history_graph OFFSCREEN BENCH LIBS kensa_ui kensa_uiplugin Qt6::Test Qt6::Gui Qt6::Quick Qt6::Qml)
 
     kensa_add_test(qml_text_sources SOURCE_DIR LIBS Qt6::Test)
 

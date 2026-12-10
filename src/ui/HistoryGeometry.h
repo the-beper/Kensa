@@ -35,7 +35,7 @@ struct HistoryParams {
 namespace HistoryGeometry {
 using Vertex = QSGGeometry::ColoredPoint2D;
 
-// Vertices and 16-bit indices one series takes. They depend on the parameters and not on the samples, so a graph allocates them once and only the vertex values change per tick: a series with fewer samples than points collapses its first vertices into one, which draws nothing
+// Vertices and 16-bit indices one series takes. They depend on the parameters and not on the samples, so a graph allocates them once and only the vertex values change per tick: a missing sample (NaN) collapses the vertices around it, so that its segments draw nothing and the line breaks there
 int vertexCount(const HistoryParams &params);
 int indexCount(const HistoryParams &params);
 
@@ -45,6 +45,6 @@ QRectF cellOf(const HistoryParams &params, int series);
 // Writes the indices of one series, relative to its first vertex plus base
 void writeIndices(const HistoryParams &params, quint16 base, quint16 *indices);
 
-// Writes the vertices of one series from params.points samples, oldest first, NaN for the ones that do not exist yet
+// Writes the vertices of one series from params.points samples, oldest first, NaN for the missing ones, which break the line
 void writeVertices(const HistoryParams &params, int series, const float *samples, Vertex *vertices);
 } // namespace HistoryGeometry

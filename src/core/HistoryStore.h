@@ -23,7 +23,7 @@ class HistoryStore : public QObject {
     int capacity() const { return m_capacity; }
     void setCapacity(int capacity);
 
-    // One value per series for one tick, in series order, and one changed() for the whole tick
+    // One value per series for one tick, in series order, and one changed() for the whole tick. A series beyond the span gets NaN, a value beyond the series is dropped
     void pushTick(std::span<const float> values);
     void push(int series, float value);
 
