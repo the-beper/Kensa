@@ -26,19 +26,53 @@ APP_ID = "io.github.the_beper.Kensa"
 COMMIT = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 NEW_COMMIT = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 
-# The log lines are the ones src/core/HelperRun.cpp and HostLauncher.cpp write, a sample line every 0.15 s once the hello is out (without the system part when FAKE_NO_SYSTEM is set, none when FAKE_NO_SAMPLES is); the helper is a copy of sh named kensa-helper, started by a copy of sh named flatpak-session-helper, as on the host, and it burns CPU when FAKE_BUSY is set; with FAKE_ENDS Kensa ends 0.3 s after the hello
+# The log lines are the ones src/core/HelperRun.cpp and HostLauncher.cpp write, a sample line every 0.15 s once the hello is out (without the system part when FAKE_NO_SYSTEM is set, none when FAKE_NO_SAMPLES is); the helper is a copy of sh named kensa-helper, started by a copy of sh named flatpak-session-helper, as on the host, and it burns CPU when FAKE_BUSY is set; with FAKE_ENDS Kensa ends 0.3 s after the hello; flatpak kill ends the app, and its helper with it unless FAKE_HELPER_STAYS is set, and does nothing when FAKE_KILL_NOOP is; FAKE_HANG says what the app does with a stopped helper (see watch); with FAKE_STALE_HUNG the app logs a Hung failure before its first hello, with FAKE_FAIL_LINE a failure line before the first sample of a helper that goes on; with FAKE_NO_RESTART a helper that ends is not replaced; FAKE_SANDBOXED runs the helper in the sandbox as a missing grant does, and FAKE_GRANT_FAIL makes the override that gives the grant back fail
 FAKE_FLATPAK = """#!/bin/sh
 app=io.github.the_beper.Kensa
 override=$HOME/.local/share/flatpak/overrides/$app
 echo "$*" >> "$FAKE_DIR/calls.log"
 commit=$(cat "$FAKE_DIR/commit" 2>/dev/null || echo "$FAKE_COMMIT")
 say() { echo "kensa.core.host: $*" >&2; }
+stop_app() {
+    rm -f "$FAKE_DIR/app.pid"
+    kill "$sampler_pid" 2>/dev/null
+    if [ -z "${FAKE_HELPER_STAYS:-}" ]; then
+        kill "$session" 2>/dev/null
+        [ ! -s "$FAKE_DIR/pid" ] || kill -KILL "$(cat "$FAKE_DIR/pid")" 2>/dev/null
+    fi
+    exit 0
+}
+# The app's watchdog: a stopped helper is reported as hung and killed; with FAKE_HANG=ignore it is left alone, with FAKE_HANG=keep it is reported and left stopped while another starts
+watch() {
+    while :; do
+        state=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f1)
+        case $state in
+        '' | Z) break ;;
+        T)
+            case ${FAKE_HANG:-} in
+            ignore) ;;
+            keep) say "the helper failed: Hung"; return 0 ;;
+            *) say "the helper failed: Hung"; kill -KILL "$1"; break ;;
+            esac
+            ;;
+        esac
+        sleep 0.1
+    done
+    wait "$session"
+}
+# The sampler is a subshell, where $$ is the app: it ends when the app is killed without its TERM handler
+app_alive() {
+    state=$(sed 's/.*) //' "/proc/$$/stat" 2>/dev/null | cut -d' ' -f1)
+    [ -n "$state" ] && [ "$state" != Z ]
+}
 sampler() {
     if [ -n "${FAKE_NO_SAMPLES:-}" ]; then
-        while :; do sleep 1; done
+        while app_alive; do sleep 1; done
+        exit 0
     fi
+    [ -z "${FAKE_FAIL_LINE:-}" ] || say "the helper failed: Exited"
     n=0
-    while :; do
+    while app_alive; do
         sleep 0.15
         n=$((n + 1))
         if [ -n "${FAKE_NO_SYSTEM:-}" ]; then say "the sample $n is applied, without the system part"; else say "the sample $n is applied, with the system part"; fi
@@ -46,10 +80,12 @@ sampler() {
 }
 run() {
     sampler_pid=
+    session=
     body='while :; do sleep 1; done'
     [ -z "${FAKE_BUSY:-}" ] || body='while :; do :; done'
-    trap 'kill "$sampler_pid" 2>/dev/null; kill "$session" 2>/dev/null; [ ! -s "$FAKE_DIR/pid" ] || kill -KILL "$(cat "$FAKE_DIR/pid")" 2>/dev/null; exit 0' TERM
-    if grep -qs 'org.freedesktop.Flatpak=none' "$override"; then
+    trap stop_app TERM
+    echo $$ > "$FAKE_DIR/app.pid"
+    if [ -n "${FAKE_SANDBOXED:-}" ] || grep -qs 'org.freedesktop.Flatpak=none' "$override"; then
         say "starting the helper on the host through its file"
         say "HostCommand failed: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable"
         say "no helper on the host (NoGrant): running it in the sandbox"
@@ -59,6 +95,7 @@ run() {
         sampler_pid=$!
         while :; do sleep 1; done
     fi
+    [ -z "${FAKE_STALE_HUNG:-}" ] || say "the helper failed: Hung"
     while :; do
         rm -f "$FAKE_DIR/pid"
         own=closed
@@ -78,12 +115,16 @@ run() {
         sampler_pid=$!
         if [ -n "${FAKE_ENDS:-}" ]; then
             sleep 0.3
+            rm -f "$FAKE_DIR/app.pid"
             kill "$sampler_pid" "$session"
             kill -KILL "$(cat "$FAKE_DIR/pid")"
             exit 0
         fi
-        wait "$session"
+        watch "$(cat "$FAKE_DIR/pid")"
         kill "$sampler_pid" 2>/dev/null
+        if [ -n "${FAKE_NO_RESTART:-}" ]; then
+            while :; do sleep 1; done
+        fi
     done
 }
 case $1 in
@@ -92,7 +133,11 @@ ps)
     echo Application
     [ -z "${FAKE_RUNNING:-}" ] || echo "$app"
     ;;
-kill) ;;
+kill)
+    [ -z "${FAKE_KILL_NOOP:-}" ] || exit 0
+    pid=$(cat "$FAKE_DIR/app.pid" 2>/dev/null)
+    if [ -n "$pid" ] && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = flatpak ]; then kill -TERM "$pid"; fi
+    ;;
 info)
     [ "$2" = --user ] || exit 1
     case $3 in
@@ -113,6 +158,11 @@ override)
         --no-talk-name=*)
             mkdir -p "$(dirname "$override")"
             printf '[Session Bus Policy]\\norg.freedesktop.Flatpak=none\\n' > "$override"
+            ;;
+        --talk-name=*)
+            [ -z "${FAKE_GRANT_FAIL:-}" ] || { echo "error: the override could not be written" >&2; exit 1; }
+            mkdir -p "$(dirname "$override")"
+            printf '[Session Bus Policy]\\norg.freedesktop.Flatpak=talk\\n' > "$override"
             ;;
         esac
     done
@@ -190,6 +240,13 @@ CLEAN_CAPTURE = {
     "proc/1/cmdline": b"/usr/bin/proc1\0xxxx",
 }
 CLEAN_LINKS = {"proc/1/exe": "/usr/bin/proc1"}
+
+
+def box_command() -> str:
+    """The command that the message box of a missing grant shows, overrideCommand in src/qml/Main.qml."""
+    found = re.search(r'^\s*readonly property string overrideCommand: "([^"]*)"$', (ROOT / "src/qml/Main.qml").read_text(encoding="utf-8"), re.MULTILINE)
+    assert found is not None, "src/qml/Main.qml has no overrideCommand"
+    return found.group(1)
 
 
 def unprivileged() -> dict[str, int]:
@@ -308,6 +365,22 @@ class Base(unittest.TestCase):
             self.assertNotIn("remote", call)
         return result
 
+    def shortened(self, *changes: tuple[str, str]) -> Path:
+        """A copy of the script with some of its text replaced: a wait cut, which keeps a test short, or a step that forces a state."""
+        source = SCRIPT.read_text(encoding="utf-8")
+        for old, new in changes:
+            self.assertIn(old, source)
+            source = source.replace(old, new)
+        copy = self.base / "short-wait.sh"
+        copy.write_text(source, encoding="utf-8")
+        copy.chmod(0o755)
+        return copy
+
+    def calls(self) -> list[str]:
+        """The arguments of every call of the fake flatpak, in order."""
+        log = self.fake / "calls.log"
+        return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
     def lock_is_free(self) -> bool:
         """The lock file may stay, since the script never removes it; what must not stay is a holder"""
         if not self.lock.exists():
@@ -336,6 +409,12 @@ class Contract(Base):
             self.assertIn(option, result.stdout)
         self.assertIn("Usage: build/live-check.sh", result.stdout)
         self.assertIn("as root", result.stdout)
+        self.assertIn("restart, hang, update", result.stdout)
+
+    def test_the_grant_command_is_the_one_the_message_box_shows(self) -> None:
+        copied = re.search(r"^grant_command='([^']*)'$", self.source, re.MULTILINE)
+        assert copied is not None, "build/live-check.sh has no grant_command"
+        self.assertEqual(copied.group(1), box_command())
 
     def test_a_wrong_call_exits_two(self) -> None:
         for args in (["--nope"], ["--only", "bogus"], ["--bundle"], ["--bundle", "/nonexistent.flatpak"], ["--spikes", "/nonexistent"]):
@@ -401,6 +480,8 @@ class FakeFlatpak(Base):
         self.assertRegex(report, r"PASS  restart: .*; \d+ samples with the system part came within")
         self.assertRegex(report, r"PASS  hello: the helper \d+ answers: version 0.0.1, mode host, name kensa-helper, own file closed, host path same")
         self.assertRegex(report, r"PASS  helper descriptors: none of its \d+ descriptors")
+        self.assertRegex(report, r"PASS  helper exit: the helper \d+ ended by itself [\d.]+ s after Kensa ended")
+        self.assertIn(f"kill {APP_ID}", self.calls())
         self.assertIn("0 check(s) failed; the report is in ~/report.txt", report)
         self.assertIn("-- kensa-start", report)
         self.assertNotIn(str(self.home), report)
@@ -427,11 +508,7 @@ class FakeFlatpak(Base):
 
     def test_no_sample_within_the_wait_fails_the_samples_check(self) -> None:
         """The wait of 15 s is cut to 2 s in a copy of the script, which keeps the test short."""
-        source = SCRIPT.read_text(encoding="utf-8")
-        self.assertIn("samples_after_hello 5 15", source)
-        copy = self.base / "short-wait.sh"
-        copy.write_text(source.replace("samples_after_hello 5 15", "samples_after_hello 5 2"), encoding="utf-8")
-        copy.chmod(0o755)
+        copy = self.shortened(("samples_after_hello 5 15", "samples_after_hello 5 2"))
         result = self.check("--only", "start", script=copy, FAKE_NO_SAMPLES="1")
         self.assertEqual(result.returncode, 1, result.stdout)
         report = self.text()
@@ -443,12 +520,83 @@ class FakeFlatpak(Base):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertRegex(self.text(), r"FAIL  samples: Kensa ended after \d+ of 5 samples with the system part")
 
+    def test_a_helper_that_outlives_kensa_fails_the_exit_check_and_is_killed(self) -> None:
+        result = self.check("--only", "start", FAKE_HELPER_STAYS="1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        report = self.text()
+        self.assertRegex(report, r"(?m)^FAIL  helper exit: the helper \d+ still runs 3 s after Kensa ended: the script killed it$")
+        self.assertIn("PASS  samples: ", report)
+
+    def test_a_stopped_helper_is_reported_hung_killed_and_replaced(self) -> None:
+        result = self.check("--only", "hang")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.text()
+        self.assertRegex(report, r"PASS  hang: the log says 'the helper failed: Hung' [\d.]+ s after the helper \d+ was stopped with SIGSTOP")
+        self.assertRegex(report, r"PASS  hang kill: the stopped helper \d+ is gone: Kensa killed it through HostCommandSignal")
+        self.assertRegex(report, r"PASS  hang restart: a new helper \d+ answers in mode host \(own file closed, host path same\); \d+ samples with the system part came within")
+
+    def test_a_hang_without_the_hung_line_fails_and_the_script_kills_the_stopped_helper(self) -> None:
+        """The wait of 8 s for the line is cut to 2 s in a copy of the script."""
+        copy = self.shortened(("hang_limit=8", "hang_limit=2"))
+        result = self.check("--only", "hang", script=copy, FAKE_HANG="ignore")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        report = self.text()
+        self.assertRegex(report, r"(?m)^FAIL  hang: the log does not say 'the helper failed: Hung' within 2 s after the helper \d+ was stopped; the helper was still stopped, so the script resumed and killed it$")
+        self.assertNotIn("hang kill", report)
+        self.assertNotIn("hang restart", report)
+
+    def test_a_stopped_helper_that_kensa_does_not_kill_fails_and_the_script_kills_it(self) -> None:
+        """The wait of 5 s for the helper's end is cut to 1 s in a copy of the script."""
+        copy = self.shortened(("gone_limit=5", "gone_limit=1"))
+        result = self.check("--only", "hang", script=copy, FAKE_HANG="keep")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        report = self.text()
+        self.assertIn("PASS  hang: the log says 'the helper failed: Hung' ", report)
+        self.assertRegex(report, r"(?m)^FAIL  hang kill: the stopped helper \d+ is still there \(state T\) 1 s after the Hung line: Kensa did not kill it through HostCommandSignal, so the script resumed and killed it$")
+        self.assertRegex(report, r"PASS  hang restart: a new helper \d+ answers in mode host")
+
+    def test_a_hung_line_from_before_the_stop_does_not_count(self) -> None:
+        """The wait of 8 s for the line is cut to 2 s in a copy of the script."""
+        copy = self.shortened(("hang_limit=8", "hang_limit=2"))
+        result = self.check("--only", "hang", script=copy, FAKE_STALE_HUNG="1", FAKE_HANG="ignore")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertRegex(self.text(), r"(?m)^FAIL  hang: the log does not say 'the helper failed: Hung' within 2 s after the helper \d+ was stopped; ")
+
+    def test_kensa_not_ended_by_flatpak_kill_skips_the_exit_check(self) -> None:
+        """The wait of 8 s for Kensa's end is cut to 1 s in a copy of the script."""
+        copy = self.shortened(('while alive "$kensa_pid" && [ "$n" -lt 40 ]', 'while alive "$kensa_pid" && [ "$n" -lt 5 ]'))
+        result = self.check("--only", "start", script=copy, FAKE_KILL_NOOP="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.text()
+        self.assertIn("INFO  Kensa end: flatpak kill did not end Kensa within 8 s, so the script killed its flatpak run process", report)
+        self.assertIn("SKIP  helper exit: Kensa was not ended by flatpak kill", report)
+        self.assertNotIn("PASS  helper exit", report)
+
+    def test_a_helper_that_failed_after_its_hello_skips_the_exit_check(self) -> None:
+        result = self.check("--only", "start", FAKE_FAIL_LINE="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(self.text(), r"(?m)^SKIP  helper exit: the log says 'the helper failed' after the hello of the helper \d+, so its end would not show whether it ends with Kensa$")
+
+    def test_a_helper_gone_before_kensa_ends_skips_the_exit_check(self) -> None:
+        """A copy of the script kills the helper just before the check, and the fake starts no other."""
+        copy = self.shortened(("    # Once per run, the helper of the last hello must end with Kensa\n", '    kill -s KILL "$helper_pid"; wait_gone "$helper_pid" 5 || true\n'))
+        result = self.check("--only", "start", script=copy, FAKE_NO_RESTART="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(self.text(), r"(?m)^SKIP  helper exit: the helper \d+ was already gone when the script ended Kensa$")
+
+    def test_a_sandboxed_helper_skips_the_exit_check(self) -> None:
+        result = self.check("--only", "start", FAKE_SANDBOXED="1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        report = self.text()
+        self.assertIn("SKIP  helper exit: the helper runs in mode 'sandboxed', not on the host", report)
+        self.assertIn(f"kill {APP_ID}", self.calls())
+
     def test_a_kensa_that_already_runs_is_not_started_over(self) -> None:
         result = self.check("--only", "start", FAKE_RUNNING="1")
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("FAIL  start: Kensa is already running", self.text())
         calls = (self.fake / "calls.log").read_text(encoding="utf-8").splitlines()
-        self.assertEqual([call for call in calls if call.startswith("run ")], [])
+        self.assertEqual([call for call in calls if call.startswith(("run ", "kill "))], [], "the script must not start or kill a Kensa that already runs")
 
     def test_a_bundle_is_installed_for_the_user_only(self) -> None:
         result = self.check("--bundle", str(self.bundle), "--only", "env")
@@ -466,14 +614,69 @@ class FakeFlatpak(Base):
         report = self.text()
         self.assertRegex(report, r"PASS  grant removed: .*\(org.freedesktop.DBus.Error.ServiceUnknown\).*mode sandboxed")
         self.assertIn("PASS  override restored: the file of the user override is as it was", report)
-        self.assertRegex(report, r"PASS  grant restored: the helper \d+ is back on the host through its file; \d+ samples with the system part")
+        self.assertRegex(report, rf"PASS  grant restored: after the command from Kensa's message box \({re.escape(box_command())}\), the helper \d+ is back on the host through its file; \d+ samples with the system part")
         self.assertRegex(report, r"PASS  degraded samples: the sandboxed helper sends the system totals of the degraded mode: \d+ samples with the system part came within")
+        self.assert_box_command_gave_the_grant_back()
 
     def test_the_grant_step_removes_an_override_that_was_not_there(self) -> None:
         result = self.check("--only", "grant")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(self.override.exists())
         self.assertIn("PASS  override restored: there was no user override and there is none now", self.text())
+        self.assert_box_command_gave_the_grant_back()
+
+    def assert_box_command_gave_the_grant_back(self) -> None:
+        """The box's command, word for word, ran once, between the start without the grant and the start after it; the fake runs the helper on the host only when an override gives the grant back."""
+        calls = self.calls()
+        given_back = box_command().removeprefix("flatpak ")
+        self.assertEqual(calls.count(given_back), 1, calls)
+        removed = calls.index(f"override --user --no-talk-name=org.freedesktop.Flatpak {APP_ID}")
+        runs = [index for index, call in enumerate(calls) if call.startswith("run ")]
+        self.assertEqual(len(runs), 2, calls)
+        self.assertLess(removed, runs[0])
+        self.assertLess(runs[0], calls.index(given_back))
+        self.assertLess(calls.index(given_back), runs[1])
+
+    def test_visual_shows_kensa_in_a_window_and_reports_the_answers(self) -> None:
+        result = self.check("--visual", "--only", "start,grant", stdin="y\nn\n", WAYLAND_DISPLAY="wayland-test")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.text()
+        self.assertIn("LOOK  start page has no message box and shows Processor and Memory values that change: yes", report)
+        self.assertIn("LOOK  grant box has no Retry button and shows the command that restores host access: no", report)
+        self.assertIn(f"show the command '{box_command()}' and no Retry button?", result.stdout)
+        runs = [call for call in self.calls() if call.startswith("run ")]
+        self.assertEqual(len(runs), 3, runs)
+        # The start and the removed grant run in a window, the restored grant offscreen
+        self.assertEqual(["QT_QPA_PLATFORM=offscreen" in run for run in runs], [False, False, True])
+
+    def test_a_failed_box_command_fails_the_grant_restore_and_the_override_is_restored(self) -> None:
+        original = "[Context]\nshared=network;\n"
+        self.override.parent.mkdir(parents=True)
+        self.override.write_text(original, encoding="utf-8")
+        result = self.check("--only", "grant", FAKE_GRANT_FAIL="1")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        report = self.text()
+        self.assertIn(f"FAIL  grant restored: the command from Kensa's message box ({box_command()}) failed: error: the override could not be written", report)
+        self.assertIn("PASS  override restored: the file of the user override is as it was", report)
+        self.assertEqual(self.override.read_text(encoding="utf-8"), original)
+        self.assertEqual(len([call for call in self.calls() if call.startswith("run ")]), 1)
+
+    def test_visual_with_an_x11_display_only_shows_kensa_in_a_window(self) -> None:
+        result = self.check("--visual", "--only", "start", stdin="y\n", DISPLAY=":0")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("LOOK  start page has no message box and shows Processor and Memory values that change: yes", self.text())
+        runs = [call for call in self.calls() if call.startswith("run ")]
+        self.assertEqual(len(runs), 1, runs)
+        self.assertNotIn("QT_QPA_PLATFORM=offscreen", runs[0])
+
+    def test_visual_without_a_graphical_session_skips_the_window_looks(self) -> None:
+        result = self.check("--visual", "--only", "start,grant")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = self.text()
+        self.assertIn("SKIP  start page look: no graphical session (WAYLAND_DISPLAY or DISPLAY)", report)
+        self.assertIn("SKIP  grant box look: no graphical session (WAYLAND_DISPLAY or DISPLAY)", report)
+        self.assertNotIn("LOOK", report)
+        self.assertTrue(all("QT_QPA_PLATFORM=offscreen" in call for call in self.calls() if call.startswith("run ")))
 
     def test_capture_passes_and_does_not_start_kensa(self) -> None:
         result = self.check("--only", "capture")
