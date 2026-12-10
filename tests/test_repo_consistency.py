@@ -49,6 +49,24 @@ def containerfile_arg(name: str) -> str:
     return values[0]
 
 
+def unexplained_qmllint_disables(text: str) -> list[int]:
+    """The lines with a `qmllint disable` directive (a `//` or `/* */` comment, alone on its line or after code) whose comment block gives no reason (an entry that is no qmllint directive) or no Qt version."""
+    lines = text.splitlines()
+    bad = []
+    for number, line in enumerate(lines):
+        directive = re.search(r"(?://|/\*)\s*qmllint disable\b", line)
+        if not directive:
+            continue
+        start = number
+        while start > 0 and lines[start - 1].lstrip().startswith("//"):
+            start -= 1
+        block = [entry.strip() for entry in lines[start:number]] + [line[directive.start():].removesuffix("*/").strip()]
+        has_reason = any(not re.match(r"(?://|/\*)\s*qmllint (disable|enable)\b", entry) for entry in block)
+        if not has_reason or not re.search(r"\bQt \d+\.\d+", " ".join(block)):
+            bad.append(number + 1)
+    return bad
+
+
 class RepoConsistency(unittest.TestCase):
     def test_documentation_local_links_are_resolvable(self) -> None:
         """Regression against missing files and headings behind the links of the root documentation and docs/."""
@@ -137,6 +155,18 @@ class RepoConsistency(unittest.TestCase):
             ids, where = row.split("|")[1:3]
             documented |= {(name, where.strip().strip("`")) for name in re.findall(r"`(\w+)`", ids)}
         self.assertEqual(switched_off, documented)
+
+    def test_every_qmllint_suppression_gives_a_reason_and_a_qt_version(self) -> None:
+        """A `qmllint disable` is only for a named gap of a Qt version: the comment block above it says which, and the check can fail."""
+        self.assertIn("MaxWarnings=0", content("src/.qmllint.ini").splitlines())
+        found = {path: unexplained_qmllint_disables(path.read_text(encoding="utf-8")) for path in (ROOT / "src/qml").rglob("*.qml")}
+        self.assertEqual({str(path.relative_to(ROOT)): lines for path, lines in found.items() if lines}, {})
+        self.assertEqual(unexplained_qmllint_disables("// qmllint disable unresolved-type\nx\n"), [1])
+        self.assertEqual(unexplained_qmllint_disables("// A gap\n// qmllint disable unresolved-type\nx\n"), [2])
+        self.assertEqual(unexplained_qmllint_disables("// Not typed in Qt 6.10\n// qmllint disable unresolved-type\nx\n"), [])
+        self.assertEqual(unexplained_qmllint_disables("property int bar: foo // qmllint disable unqualified\n"), [1])
+        self.assertEqual(unexplained_qmllint_disables("/* qmllint disable unqualified */\n"), [1])
+        self.assertEqual(unexplained_qmllint_disables("// Unqualified in Qt 6.11\nproperty int bar: foo // qmllint disable unqualified\n"), [])
 
     def test_every_cpp_test_is_registered_in_cmake(self) -> None:
         """A tests/test_<name>.cpp that no CMake call builds would never run."""
