@@ -10,6 +10,7 @@
 use std::fs;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -28,8 +29,12 @@ struct Serving {
 }
 
 impl Serving {
-    // The socket is the shell's stdin and becomes descriptor 3; descriptor 4 is the helper's file, and the helper is run through that link as the session helper does
     fn start(options: &[&str], through_fd: bool) -> Serving {
+        Serving::spawn(options, through_fd, false)
+    }
+
+    // The socket is the shell's stdin and becomes descriptor 3; descriptor 4 is the helper's file, and the helper is run through that link as the session helper does; with `own_group` the helper leads a process group of its own, as the one the session helper signals
+    fn spawn(options: &[&str], through_fd: bool, own_group: bool) -> Serving {
         let (mine, theirs) = UnixStream::pair().unwrap();
         let (program, script) = if through_fd {
             (
@@ -48,6 +53,9 @@ impl Serving {
             .stdin(Stdio::from(std::os::fd::OwnedFd::from(theirs)))
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
+        if own_group {
+            command.process_group(0);
+        }
         let child = command.spawn().unwrap();
         mine.set_read_timeout(Some(WAIT)).unwrap();
         Serving {
@@ -290,6 +298,39 @@ fn the_recorded_desktop_samples_as_it_was_captured() {
 }
 
 #[test]
+fn an_interrupt_of_the_process_group_ends_the_helper() {
+    let mut helper = Serving::spawn(&[], true, true);
+    let hello = helper.hello();
+    // A runner that ignores SIGINT passes that on to its children, and the test would fail for a reason that is not the helper's
+    let status = fs::read_to_string(format!("/proc/{}/status", hello.pid)).unwrap();
+    for field in ["SigIgn:", "SigCgt:"] {
+        let mask = status
+            .lines()
+            .find_map(|line| line.strip_prefix(field))
+            .unwrap();
+        let mask = u64::from_str_radix(mask.trim(), 16).unwrap();
+        assert_eq!(
+            mask & 0x2,
+            0,
+            "the helper inherited an ignored SIGINT or installed a handler ({field} {mask:x})"
+        );
+    }
+    helper.send(Body::Configure(v1::Configure {
+        interval_ms: limits::MIN_INTERVAL_MS,
+        ..v1::Configure::default()
+    }));
+    helper.sample();
+    // The helper has no handler for SIGINT, so the default action ends it, as `WATCH_BUS` of the session helper does; the shell's `kill` stands in for `libc::kill`, which only `sys` may use
+    let signalled = Command::new("sh")
+        .args(["-c", "kill -s INT -- \"-$0\""])
+        .arg(helper.child.id().to_string())
+        .status()
+        .unwrap();
+    assert!(signalled.success());
+    assert_eq!(helper.wait().signal(), Some(2));
+}
+
+#[test]
 fn a_frame_over_the_cap_ends_the_helper() {
     let mut helper = Serving::start(&[], true);
     helper.hello();
@@ -358,10 +399,7 @@ fn act_ends_the_process_it_names() {
         assert_eq!(reply(&output), "ok", "{verb}");
         assert_eq!(output.status.code(), Some(0));
         let status = target.wait().unwrap();
-        assert_eq!(
-            std::os::unix::process::ExitStatusExt::signal(&status),
-            Some(signal)
-        );
+        assert_eq!(status.signal(), Some(signal));
     }
 }
 

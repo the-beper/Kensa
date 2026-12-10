@@ -26,7 +26,13 @@ const char *failureName(HostLauncher::Failure failure)
 
 HostLauncher::Config HostLauncher::Config::forThisProcess()
 {
+    return forThisProcess(Config().flatpakInfo);
+}
+
+HostLauncher::Config HostLauncher::Config::forThisProcess(const QString &flatpakInfo)
+{
     Config config;
+    config.flatpakInfo = flatpakInfo;
     config.helperPath = QStringLiteral(KENSA_HELPER_PATH);
     // The variables are for a development build: in a sandbox it would name a file to run on the host
     if (!QFileInfo::exists(config.flatpakInfo)) {
@@ -59,8 +65,7 @@ HostLauncher::~HostLauncher()
 
 bool HostLauncher::canRetry() const
 {
-    // Without the grant a retry cannot help: an override applies from the next start of the app
-    // Neither a removed grant nor an updated app is fixed by trying again: both need a new start of the app
+    // Neither a removed grant nor an updated app is fixed by trying again: both need a new start of the app (an override applies from then)
     return m_failure != Failure::None && m_failure != Failure::NoGrant
            && m_failure != Failure::VersionMismatch
            && (m_state == State::Sandboxed || m_state == State::Unavailable);
