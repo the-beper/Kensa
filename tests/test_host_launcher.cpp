@@ -41,6 +41,23 @@ struct StallMeter {
     QElapsedTimer m_clock;
     qint64 m_longest = 0;
 };
+
+// Puts KENSA_HELPER and KENSA_HELPER_ROOT back as they were, since build/check.sh sets KENSA_HELPER for the whole run
+auto restoreDevelopmentVariables()
+{
+    const auto saved = [](const char *name) {
+        return std::make_pair(qEnvironmentVariableIsSet(name), qgetenv(name));
+    };
+    return qScopeGuard([helper = saved("KENSA_HELPER"), root = saved("KENSA_HELPER_ROOT")] {
+        for (const auto &[name, value] :
+             {std::make_pair("KENSA_HELPER", helper), std::make_pair("KENSA_HELPER_ROOT", root)}) {
+            if (value.first)
+                qputenv(name, value.second);
+            else
+                qunsetenv(name);
+        }
+    });
+}
 } // namespace
 
 class TestHostLauncher : public QObject {
@@ -475,6 +492,36 @@ class TestHostLauncher : public QObject {
             QCOMPARE(fixture.fake->running(), 1);
         }
         QTRY_COMPARE_WITH_TIMEOUT(fixture.fake->running(), 0, scaledMs(5000));
+    }
+
+    void theDevelopmentVariablesAreIgnoredInASandbox()
+    {
+        host::Fixture fixture;
+        const auto restore = restoreDevelopmentVariables();
+        qunsetenv("KENSA_HELPER");
+        qunsetenv("KENSA_HELPER_ROOT");
+        const HostLauncher::Config plain =
+            HostLauncher::Config::forThisProcess(fixture.flatpakInfo());
+        qputenv("KENSA_HELPER", "/x/helper");
+        qputenv("KENSA_HELPER_ROOT", "/x/root");
+        const HostLauncher::Config config =
+            HostLauncher::Config::forThisProcess(fixture.flatpakInfo());
+        QCOMPARE(config.helperPath, plain.helperPath);
+        QVERIFY(config.helperRoot.isEmpty());
+        QCOMPARE(config.flatpakInfo, fixture.flatpakInfo());
+    }
+
+    void theDevelopmentVariablesApplyOutsideASandbox()
+    {
+        host::Fixture fixture;
+        const auto restore = restoreDevelopmentVariables();
+        const QString none = fixture.dir.filePath(QStringLiteral("no-flatpak-info"));
+        qputenv("KENSA_HELPER", "/x/helper");
+        qputenv("KENSA_HELPER_ROOT", "rel");
+        const HostLauncher::Config config = HostLauncher::Config::forThisProcess(none);
+        QCOMPARE(config.helperPath, QStringLiteral("/x/helper"));
+        QCOMPARE(config.helperRoot, QDir::current().absoluteFilePath(QStringLiteral("rel")));
+        QCOMPARE(config.flatpakInfo, none);
     }
 
     void theDevelopmentRootGoesToANativeStartOnly()

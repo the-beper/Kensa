@@ -29,6 +29,8 @@ inline const char *const FakeVariables[] = {"KENSA_FAKE_HOST",       "KENSA_FAKE
 struct Fixture {
     Fixture()
     {
+        if (!dir.isValid())
+            qFatal("cannot create the test folder: %s", qPrintable(dir.errorString()));
         static int number = 0;
         fake = std::make_unique<FakeFlatpakDevelopment>(
             QStringLiteral("fake-flatpak-%1").arg(number++));
@@ -36,14 +38,25 @@ struct Fixture {
             qunsetenv(name);
         qputenv("KENSA_FAKE_COUNTER", dir.filePath(QStringLiteral("starts")).toUtf8());
         // The helper as the sandbox sees it, and as the host sees the same file: two links to one program
-        QDir().mkpath(dir.filePath(QStringLiteral("sandbox/libexec")));
-        QDir().mkpath(dir.filePath(QStringLiteral("host/libexec")));
-        QFile::link(QStringLiteral(KENSA_FAKE_HELPER), helperPath());
-        QFile::link(QStringLiteral(KENSA_FAKE_HELPER), hostHelperPath());
+        for (const QString &folder :
+             {QStringLiteral("sandbox/libexec"), QStringLiteral("host/libexec")})
+            if (!QDir().mkpath(dir.filePath(folder)))
+                qFatal("cannot create %s", qPrintable(dir.filePath(folder)));
+        for (const QString &link : {helperPath(), hostHelperPath()}) {
+            QFile target(QStringLiteral(KENSA_FAKE_HELPER));
+            if (!target.link(link))
+                qFatal("cannot link %s: %s", qPrintable(link), qPrintable(target.errorString()));
+        }
         QFile info(flatpakInfo());
-        info.open(QIODevice::WriteOnly);
-        info.write("[Application]\nname=io.github.the_beper.Kensa\n\n[Instance]\napp-path="
-                   + dir.filePath(QStringLiteral("host")).toUtf8() + "\napp-commit=abc123\n");
+        if (!info.open(QIODevice::WriteOnly))
+            qFatal("cannot write %s: %s", qPrintable(flatpakInfo()),
+                   qPrintable(info.errorString()));
+        const QByteArray text =
+            "[Application]\nname=io.github.the_beper.Kensa\n\n[Instance]\napp-path="
+            + dir.filePath(QStringLiteral("host")).toUtf8() + "\napp-commit=abc123\n";
+        if (info.write(text) != text.size() || !info.flush())
+            qFatal("cannot write %s: %s", qPrintable(flatpakInfo()),
+                   qPrintable(info.errorString()));
     }
 
     ~Fixture()

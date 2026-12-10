@@ -79,6 +79,8 @@ class HostLauncher : public QObject {
 
         // The settings of this process: the installed helper, or the one KENSA_HELPER names, and the root KENSA_HELPER_ROOT names, outside a Flatpak sandbox
         static Config forThisProcess();
+        // The same with the sandbox marker at another path, for tests
+        static Config forThisProcess(const QString &flatpakInfo);
     };
 
     explicit HostLauncher(const Config &config, QObject *parent = nullptr);
