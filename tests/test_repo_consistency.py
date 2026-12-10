@@ -175,6 +175,17 @@ class RepoConsistency(unittest.TestCase):
                         if f"kensa_add_test({path.stem.removeprefix('test_')} " not in cmake and f"add_executable({path.stem} " not in cmake]
         self.assertEqual(unregistered, [])
 
+    def test_the_checked_qml_modules_are_the_imported_ones(self) -> None:
+        """The configure step fails on a missing QML module, so its list must be the imports of src/qml plus the style main.cpp selects."""
+        imported = {
+            match
+            for path in (ROOT / "src/qml").rglob("*.qml")
+            for match in re.findall(r"(?m)^import ([A-Za-z][\w.]*)", path.read_text(encoding="utf-8"))
+        } - {"org.kde.kensa"}
+        loop = re.search(r"(?m)^foreach\(module ([^)]+)\)\n\s+ecm_find_qmlmodule\(\$\{module\} REQUIRED\)", content("CMakeLists.txt"))
+        self.assertIsNotNone(loop, "CMakeLists.txt has no ecm_find_qmlmodule loop")
+        self.assertEqual(set(loop.group(1).split()), imported | {"org.kde.desktop"})
+
     def test_directly_invoked_shell_scripts_are_executable(self) -> None:
         scripts = (
             "build/build-env.sh", "build/check.sh", "build/dev-run.sh", "build/live-check.sh", "build/stress.sh", "build/ci/changes.sh", "build/ci/portability.sh", "build/flatpak/extract-helper.sh",
