@@ -5,6 +5,8 @@
 set -eu
 
 app=io.github.the_beper.Kensa
+# The command the message box of a missing grant shows, overrideCommand in src/qml/Main.qml, copied so that the script stays one file (a test keeps the two equal)
+grant_command='flatpak override --user --talk-name=org.freedesktop.Flatpak io.github.the_beper.Kensa'
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
 checkout=0
@@ -19,13 +21,15 @@ Usage: build/live-check.sh [--bundle FILE] [--update-bundle FILE] [--pkexec] [--
   --update-bundle FILE  also check an update while Kensa runs: another bundle is installed over the running one
   --pkexec              also run the pkexec checks: three calls, each behind an administrator password in the session's polkit dialog. This runs the helper file of the installed Kensa as root (the system installation's when there is one, else the user installation's, a file you can write to): use it only with a bundle you built or trust
   --spikes FILE         also check the systemd client with a kensa-helper built with the `spikes` Cargo feature; "build" builds it in a checkout
-  --visual              also open the prototype pages and ask what you see (checkout and Wayland session only)
-  --only STEP,...       run only these steps: env, start, capture, restart, update, grant, pkexec, spikes, visual
+  --visual              also show Kensa in a window in the start and grant steps (any graphical session) and open the prototype pages (checkout and Wayland session only), and ask what you see
+  --only STEP,...       run only these steps: env, start, capture, restart, hang, update, grant, pkexec, spikes, visual
   --report FILE         where to write the report (default: dist/live-check-<date>-<time>.txt in a checkout, kensa-live-check-<date>-<time>.txt in the current folder elsewhere)
 
 The capture step runs the installed helper's capture command on the host and in the sandbox. It reads the /proc files of every process as you, and checks that the archive holds none of your user name, full name, host name, home folder or machine id. The archive is deleted when the step ends.
 
-One line per check (PASS, FAIL, SKIP, INFO, or LOOK for what only eyes can judge, with your answer) is printed and written to the report, followed by the relevant lines of Kensa's log. $HOME is written as ~, and the machine id, the user name, the full name of the account and the host name are replaced where they stand as whole words: read the report before you share it. The exit status is 1 when a check failed and 2 for a wrong call or a refusal (root, another run in progress, a grant override left by an interrupted run, a report that cannot be written, --spikes build without a checkout). Kensa must not be running when the script starts, and a Kensa that the script starts is stopped at the end or when you interrupt it. A Flatpak override of Kensa that the grant step changes is restored from a copy.
+The hang step stops the helper with SIGSTOP: Kensa must report it as hung, kill it and start another. A helper that is still stopped when the step ends is resumed and killed.
+
+One line per check (PASS, FAIL, SKIP, INFO, or LOOK for what only eyes can judge, with your answer) is printed and written to the report, followed by the relevant lines of Kensa's log. $HOME is written as ~, and the machine id, the user name, the full name of the account and the host name are replaced where they stand as whole words: read the report before you share it. The exit status is 1 when a check failed and 2 for a wrong call or a refusal (root, another run in progress, a grant override left by an interrupted run, a report that cannot be written, --spikes build without a checkout). Kensa must not be running when the script starts, and a Kensa that the script starts is ended with flatpak kill, at the end or when you interrupt it. The grant step removes the grant with a user override of Kensa, then gives it back with the command that Kensa's message box shows, and restores your user override from a copy.
 USAGE
 }
 
@@ -62,7 +66,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-all_steps="env start capture restart update grant pkexec spikes visual"
+all_steps="env start capture restart hang update grant pkexec spikes visual"
 steps=$all_steps
 if [ -n "$only" ]; then
     steps=$(printf '%s' "$only" | tr ',' ' ')
@@ -122,6 +126,9 @@ installation=
 inst_flag=
 answer=
 text=
+stopped_pid=
+stopped_ppid=
+stopped_start=
 
 # Whole-word names of the user, the account's full name and the host are replaced; the generic words (the distribution, the desktop) stay, whatever the names are
 ere() { printf '%s' "$1" | sed 's/[][(){}.*+?^$|\\/]/\\&/g'; }
@@ -231,6 +238,22 @@ helper_ours() {
     [ -n "$helper_pid" ] && [ "$(comm_of "$helper_pid")" = kensa-helper ] \
         && [ "$(stat_field "$helper_pid" 4)" = "$helper_ppid" ] && [ "$(stat_field "$helper_pid" 22)" = "$helper_start" ]
 }
+# The helper that the hang step stopped, while it is still that process
+stopped_there() {
+    [ -n "$stopped_pid" ] && alive "$stopped_pid" \
+        && [ "$(stat_field "$stopped_pid" 4)" = "$stopped_ppid" ] && [ "$(stat_field "$stopped_pid" 22)" = "$stopped_start" ]
+}
+# Resumes and kills the helper that the hang step stopped; 0 when it was still there
+release_stopped() {
+    there=0
+    if stopped_there; then
+        kill -s CONT "$stopped_pid" 2> /dev/null || true
+        kill -s KILL "$stopped_pid" 2> /dev/null || true
+        there=1
+    fi
+    stopped_pid=
+    [ "$there" = 1 ]
+}
 running_instance() { fpc ps --columns=application 2> /dev/null | grep -qx "$app"; }
 reap_kensa() {
     if [ -n "$kensa_pid" ]; then wait "$kensa_pid" 2> /dev/null || true; fi
@@ -248,25 +271,51 @@ appendix() {
     } >> "$report"
 }
 
+# Ends the Kensa the script started with flatpak kill, then kills what is left; usage: stop_kensa [check|force]; check reports whether the helper of the last hello ended by itself within 3 s, force (cleanup on exit) also sends TERM first and reports nothing
 stop_kensa() {
+    stop_how=${1:-}
+    if [ "$stop_how" = check ]; then
+        # A helper that failed was ended by Kensa itself, so its end shows nothing
+        if tail -n +$((h_line + 1)) "$log" 2> /dev/null | grep -qF 'the helper failed'; then
+            skip "helper exit" "the log says 'the helper failed' after the hello of the helper $helper_pid, so its end would not show whether it ends with Kensa"
+            stop_how=
+        elif ! helper_ours; then
+            skip "helper exit" "the helper $helper_pid was already gone when the script ended Kensa"
+            stop_how=
+        fi
+    fi
     if [ -n "$kensa_pid" ]; then
-        signal_child TERM "$kensa_pid"
+        if [ "$stop_how" = force ]; then signal_child TERM "$kensa_pid"; fi
+        fpc kill "$app" > /dev/null 2>&1 || true
         n=0
-        while alive "$kensa_pid" && [ "$n" -lt 8 ]; do
-            sleep 1
+        while alive "$kensa_pid" && [ "$n" -lt 40 ]; do
+            sleep 0.2
             n=$((n + 1))
         done
-        signal_child KILL "$kensa_pid"
+        if alive "$kensa_pid"; then
+            if [ "$stop_how" = check ]; then
+                info "Kensa end" "flatpak kill did not end Kensa within 8 s, so the script killed its flatpak run process"
+                skip "helper exit" "Kensa was not ended by flatpak kill"
+                stop_how=
+            fi
+            signal_child KILL "$kensa_pid"
+        fi
         reap_kensa
     fi
     # The host helper ends with the app; it is killed only while it is still the process that said hello
     if [ -n "$helper_pid" ]; then
+        ended_at=$(now)
         n=0
-        while helper_ours && [ "$n" -lt 3 ]; do
-            sleep 1
+        while helper_ours && [ "$n" -lt 15 ]; do
+            sleep 0.2
             n=$((n + 1))
         done
-        if helper_ours; then kill -s KILL "$helper_pid" 2> /dev/null || true; fi
+        if helper_ours; then
+            if [ "$stop_how" = check ]; then fail "helper exit" "the helper $helper_pid still runs 3 s after Kensa ended: the script killed it"; fi
+            kill -s KILL "$helper_pid" 2> /dev/null || true
+        elif [ "$stop_how" = check ]; then
+            pass "helper exit" "the helper $helper_pid ended by itself $(elapsed "$ended_at") s after Kensa ended"
+        fi
         helper_pid=
     fi
     # A second launch hands over to a running instance, so the next start waits until the session has none
@@ -280,6 +329,7 @@ stop_kensa() {
         if running_instance; then
             fpc kill "$app" > /dev/null 2>&1 || true
             sleep 1
+            if running_instance; then echo "Kensa is still running: run flatpak kill $app" >&2; fi
         fi
     fi
 }
@@ -309,7 +359,8 @@ cleanup() {
     trap '' INT TERM HUP QUIT
     trap - EXIT
     restore_override
-    stop_kensa
+    release_stopped
+    stop_kensa force
     drop_sleeps
     if [ "$started" = 1 ] && [ "$appendix_done" = 0 ]; then
         say ""
@@ -335,7 +386,7 @@ lock_file=$runtime_dir/kensa-live-check.lock
 exec 9>> "$lock_file"
 flock -n 9 || die "another run of this script is going on (it holds $lock_file): wait for it to end"
 if grep -qs 'org\.freedesktop\.Flatpak=none' "$override_file"; then
-    die "$override_file already removes the host grant, probably from an interrupted run: delete its org.freedesktop.Flatpak=none line, or run: flatpak override --user --talk-name=org.freedesktop.Flatpak $app"
+    die "$override_file already removes the host grant, probably from an interrupted run: delete its org.freedesktop.Flatpak=none line, or run: $grant_command"
 fi
 { mkdir -p "$(dirname "$report")" && printf '' > "$report"; } 2> /dev/null || die "cannot write the report $report"
 
@@ -390,6 +441,10 @@ start_route() {
     fi
 }
 
+# The windowed looks of --visual need a graphical session, and no checkout
+windowed() { [ "$visual" = 1 ] && { [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ]; }; }
+
+# Starts Kensa offscreen, or in a window when the second argument is windowed; usage: start_kensa NAME [offscreen|windowed]
 start_kensa() {
     log=$tmp/kensa-$1.log
     : > "$log"
@@ -399,7 +454,9 @@ start_kensa() {
     fi
     logs="$logs $log"
     run_at=$(now)
-    flatpak run --env=QT_QPA_PLATFORM=offscreen '--env=QT_LOGGING_RULES=kensa.*=true' "$app" > "$log" 2>&1 < /dev/null 9>&- &
+    platform=--env=QT_QPA_PLATFORM=offscreen
+    if [ "${2:-}" = windowed ]; then platform=; fi
+    flatpak run ${platform:+"$platform"} '--env=QT_LOGGING_RULES=kensa.*=true' "$app" > "$log" 2>&1 < /dev/null 9>&- &
     kensa_pid=$!
     kensa_started=1
     return 0
@@ -417,6 +474,17 @@ wait_hello() {
         [ "$n" -lt "$3" ] || return 1
         sleep 1
         n=$((n + 1))
+    done
+}
+
+# Waits for a line of LOG after its line MARK that holds TEXT: 0 when it came, 1 after SECONDS, 2 when Kensa ended; usage: wait_line LOG MARK TEXT SECONDS
+wait_line() {
+    wl_from=$(now)
+    while :; do
+        if tail -n +$(($2 + 1)) "$1" 2> /dev/null | grep -qF -e "$3"; then return 0; fi
+        if [ -z "$kensa_pid" ] || ! alive "$kensa_pid"; then return 2; fi
+        if calc -v seconds="$(elapsed "$wl_from")" -v limit="$4" 'BEGIN { exit !(seconds >= limit) }'; then return 1; fi
+        sleep 0.2
     done
 }
 
@@ -602,7 +670,9 @@ step_env() {
 step_start() {
     require_kensa start || return 0
     stop_kensa
-    start_kensa start || return 0
+    shown=offscreen
+    if windowed; then shown=windowed; fi
+    start_kensa start "$shown" || return 0
     await_hello start 40 0 || return 0
     read_hello "$log"
     route=$(start_route "$log")
@@ -635,6 +705,20 @@ step_start() {
     else
         fail "samples" "$sample_text"
         if [ "$h_mode" = host ]; then skip "helper CPU" "no samples with the system part to count"; fi
+    fi
+    if [ "$shown" = windowed ]; then
+        ask "Does Kensa's window show its start page with no message box and with Processor and Memory values that change?"
+        look "start page has no message box and shows Processor and Memory values that change" "${answer:-no answer}"
+    elif [ "$visual" = 1 ]; then
+        skip "start page look" "no graphical session (WAYLAND_DISPLAY or DISPLAY)"
+    fi
+    # Once per run, the helper of the last hello must end with Kensa
+    read_hello "$log"
+    if [ "$h_mode" = host ]; then
+        stop_kensa check
+    else
+        skip "helper exit" "the helper runs in mode '$h_mode', not on the host"
+        stop_kensa
     fi
     return 0
 }
@@ -815,6 +899,71 @@ step_restart() {
     return 0
 }
 
+# The watchdog kills a helper that sends no sample for 4 s (4 intervals of 1 s, HostLauncher.h); a stopped helper must be killed through HostCommandSignal, the only live proof that this call works
+step_hang() {
+    require_kensa hang || return 0
+    ensure_running hang || return 0
+    if [ "$h_mode" != host ]; then
+        skip "hang" "the helper runs in mode '$h_mode', not on the host"
+        return 0
+    fi
+    if ! helper_ours; then
+        fail "hang" "the helper ${helper_pid:-?} is no longer the kensa-helper that said hello (it ended, or the PID is not the host's): not stopped"
+        return 0
+    fi
+    # The watchdog's 4 s, one interval and a margin
+    hang_limit=8
+    gone_limit=5
+    failed_before=$failed
+    old=$helper_pid
+    stopped_pid=$helper_pid
+    stopped_ppid=$helper_ppid
+    stopped_start=$helper_start
+    before=$(hello_count "$log")
+    mark=$(wc -l < "$log" | tr -d ' ')
+    kill -s STOP "$old" 2> /dev/null || true
+    stopped_at=$(now)
+    hw=0
+    wait_line "$log" "$mark" 'the helper failed: Hung' "$hang_limit" || hw=$?
+    hung_secs=$(elapsed "$stopped_at")
+    if [ "$hw" -ne 0 ]; then
+        if [ "$hw" -eq 2 ]; then why="Kensa ended before its log said 'the helper failed: Hung'"; else why="the log does not say 'the helper failed: Hung' within $hang_limit s after the helper $old was stopped"; fi
+        if release_stopped; then why="$why; the helper was still stopped, so the script resumed and killed it"; fi
+        fail "hang" "$why"
+        stop_kensa
+        return 0
+    fi
+    pass "hang" "the log says 'the helper failed: Hung' $hung_secs s after the helper $old was stopped with SIGSTOP"
+    n=0
+    while stopped_there && [ "$n" -lt "$gone_limit" ]; do
+        sleep 1
+        n=$((n + 1))
+    done
+    if stopped_there; then
+        state=$(stat_field "$old" 3)
+        release_stopped || true
+        fail "hang kill" "the stopped helper $old is still there (state ${state:-?}) $gone_limit s after the Hung line: Kensa did not kill it through HostCommandSignal, so the script resumed and killed it"
+    else
+        stopped_pid=
+        pass "hang kill" "the stopped helper $old is gone: Kensa killed it through HostCommandSignal"
+    fi
+    if await_hello "hang restart" 30 "$before"; then
+        read_hello "$log"
+        if [ "$h_pid" != "$old" ] && [ "$h_mode" = host ]; then
+            if samples_after_hello 3 15; then
+                pass "hang restart" "a new helper $h_pid answers in mode host (own file $h_own, host path $h_host); $sample_text"
+            else
+                fail "hang restart" "a new helper $h_pid answers in mode host, but $sample_text"
+            fi
+        else
+            fail "hang restart" "the helper $h_pid answers in mode '$h_mode'"
+        fi
+    fi
+    # A failed step leaves Kensa in an unknown state, so the next step starts another
+    if [ "$failed" -ne "$failed_before" ]; then stop_kensa; fi
+    return 0
+}
+
 step_update() {
     if [ -z "$update_bundle" ]; then
         skip "update" "pass --update-bundle FILE"
@@ -884,7 +1033,9 @@ step_grant() {
         restore_override
         return 0
     fi
-    if start_kensa grant-removed && await_hello "grant removed" 40 0; then
+    shown=offscreen
+    if windowed; then shown=windowed; fi
+    if start_kensa grant-removed "$shown" && await_hello "grant removed" 40 0; then
         read_hello "$log"
         error_name=$(sed -n 's/.*HostCommand failed: \([^:]*\):.*/\1/p' "$log" | head -n 1)
         if grep -q 'HostCommand failed' "$log" && grep -q 'no helper on the host (NoGrant)' "$log" && [ "$h_mode" = sandboxed ]; then
@@ -899,6 +1050,30 @@ step_grant() {
         else
             fail "degraded samples" "$sample_text"
         fi
+        if [ "$shown" = windowed ]; then
+            ask "Does the message box in Kensa's window show the command '$grant_command' and no Retry button?"
+            look "grant box has no Retry button and shows the command that restores host access" "${answer:-no answer}"
+        elif [ "$visual" = 1 ]; then
+            skip "grant box look" "no graphical session (WAYLAND_DISPLAY or DISPLAY)"
+        fi
+    fi
+    stop_kensa
+    # The grant comes back the way the box tells the user, with the command as a user would paste it into a shell
+    if ! sh -c "$grant_command" > "$tmp/override.out" 2>&1 < /dev/null; then
+        fail "grant restored" "the command from Kensa's message box ($grant_command) failed: $(oneline < "$tmp/override.out")"
+    elif start_kensa grant-restored && await_hello "grant restored" 40 0; then
+        read_hello "$log"
+        route=$(start_route "$log")
+        why=$(host_failure_text "$log")
+        if [ "$h_mode" = host ] && [ "$route" = file ] && [ -z "$why" ]; then
+            if samples_after_hello 3 15; then
+                pass "grant restored" "after the command from Kensa's message box ($grant_command), the helper $h_pid is back on the host through its file; $sample_text"
+            else
+                fail "grant restored" "after the command from Kensa's message box ($grant_command), the helper $h_pid is back on the host through its file, but $sample_text"
+            fi
+        else
+            fail "grant restored" "after the command from Kensa's message box ($grant_command): mode '$h_mode', start $route: $why"
+        fi
     fi
     stop_kensa
     restore_override
@@ -909,21 +1084,6 @@ step_grant() {
     else
         fail "override restored" "there was no user override, but $override_file exists"
     fi
-    if start_kensa grant-restored && await_hello "grant restored" 40 0; then
-        read_hello "$log"
-        route=$(start_route "$log")
-        why=$(host_failure_text "$log")
-        if [ "$h_mode" = host ] && [ "$route" = file ] && [ -z "$why" ]; then
-            if samples_after_hello 3 15; then
-                pass "grant restored" "the helper $h_pid is back on the host through its file; $sample_text"
-            else
-                fail "grant restored" "the helper $h_pid is back on the host through its file, but $sample_text"
-            fi
-        else
-            fail "grant restored" "mode '$h_mode', start $route: $why"
-        fi
-    fi
-    stop_kensa
     return 0
 }
 
