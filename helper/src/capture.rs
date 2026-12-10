@@ -462,13 +462,14 @@ impl<F: FnMut(&[u8]) -> Result<(), Stopped>> Walk<F> {
         let kernel_thread = parts.as_ref().is_some_and(|parts| parts.kernel_thread);
         let cmdline = self.read_in(&dir, "cmdline", false, MAX_FILE_BYTES);
         let cgroup = self.read_in(&dir, "cgroup", true, MAX_FILE_BYTES);
-        // A kernel thread keeps its name but for a network interface in it; a process of root keeps its name only when both files agree on it and it is a system service's program, so that `sudo ./taxes.sh` and a rootful container's processes do not
+        // A kernel thread keeps its name but for a network interface in it; a process of root keeps its name only when both files agree on it and it is a system service's program, so that `sudo ./taxes.sh` and a rootful container's processes do not; a stand-in `proc<n>` is never kept, so that the capture of a capture numbers the names as the first did
         let shown = if kernel_thread {
             redact_kernel_thread(comm, &self.interface_names, &mut self.interfaces)
         } else if uid == Some(0)
             && name == Some(comm)
             && is_system_program(cmdline.as_deref().unwrap_or_default(), comm)
             && is_system_service(cgroup.as_deref().unwrap_or_default())
+            && !is_comm_stand_in(comm)
         {
             comm.to_vec()
         } else {
@@ -503,6 +504,12 @@ impl<F: FnMut(&[u8]) -> Result<(), Stopped>> Walk<F> {
         }
         Ok(())
     }
+}
+
+/// Whether `comm` is a name that this capture gave to a process: `proc<n>`
+fn is_comm_stand_in(comm: &[u8]) -> bool {
+    comm.strip_prefix(b"proc")
+        .is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
 }
 
 /// Whether argv[0] is an absolute path in a directory of the system's programs whose file name, cut as the kernel cuts names, is `comm`
@@ -953,6 +960,7 @@ fn redact_mount_line(line: &[u8], names: &mut MountNames) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::noise::{Noise, assemble, fuzz_rounds};
+    use std::collections::{BTreeMap, BTreeSet};
     use std::os::unix::fs::symlink;
 
     const OWN: u32 = 5000;
@@ -1854,6 +1862,219 @@ mod tests {
                 .iter()
                 .any(|member| member.name == "proc/self/mountinfo")
         );
+    }
+
+    // The one directory of tests/fixtures/hosts that no capture wrote
+    const HAND_WRITTEN: &str = "minimal";
+
+    /// The members of a tree or of an archive by name: a file as `b'0'` and its bytes, a link as `b'2'` and its target
+    type Tree = BTreeMap<String, (u8, Vec<u8>)>;
+
+    /// The files and links under `root/proc`; a link is read, never followed
+    fn tree_of(root: &Path) -> Tree {
+        fn walk(dir: &Path, name: &str, out: &mut Tree) {
+            use std::os::unix::ffi::OsStringExt;
+
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let name = format!("{name}/{}", entry.file_name().to_str().unwrap());
+                let kind = entry.file_type().unwrap();
+                if kind.is_dir() {
+                    walk(&entry.path(), &name, out);
+                } else if kind.is_symlink() {
+                    let target = fs::read_link(entry.path()).unwrap().into_os_string();
+                    out.insert(name, (b'2', target.into_vec()));
+                } else {
+                    assert!(
+                        kind.is_file(),
+                        "{name} is not a file, a link or a directory"
+                    );
+                    out.insert(name, (b'0', fs::read(entry.path()).unwrap()));
+                }
+            }
+        }
+
+        let mut out = Tree::new();
+        walk(&root.join("proc"), "proc", &mut out);
+        out
+    }
+
+    fn tree_of_archive(bytes: &[u8]) -> Tree {
+        let mut out = Tree::new();
+        for member in read_archive(bytes) {
+            let held = if member.kind == b'2' {
+                member.link.into_bytes()
+            } else {
+                member.data
+            };
+            let twice = out.insert(member.name.clone(), (member.kind, held));
+            assert!(twice.is_none(), "{} twice in the archive", member.name);
+        }
+        out
+    }
+
+    /// The names that are in only one of the trees or whose kind or bytes differ; never the bytes
+    fn differing(left: &Tree, right: &Tree) -> Vec<String> {
+        left.keys()
+            .chain(right.keys())
+            .filter(|name| left.get(*name) != right.get(*name))
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// Writes the members of an archive as files and links under `root`
+    fn write_members(root: &Path, bytes: &[u8]) {
+        for member in read_archive(bytes) {
+            if member.kind == b'2' {
+                let path = root.join(&member.name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                symlink(&member.link, path).unwrap();
+            } else {
+                put_file(root, &member.name, &member.data);
+            }
+        }
+    }
+
+    /// The real UID of the processes of a recorded tree that have an `io` file, which are the helper's own user's
+    fn own_uid_of(fixture: &str, root: &Path) -> u32 {
+        let mut uids = BTreeSet::new();
+        for entry in fs::read_dir(root.join("proc")).unwrap() {
+            let entry = entry.unwrap();
+            // proc/pressure has an io file too, so only the PID folders count
+            if !entry
+                .file_name()
+                .to_string_lossy()
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+            {
+                continue;
+            }
+            let dir = entry.path();
+            if dir.join("io").is_file() {
+                let status = fs::read(dir.join("status")).unwrap();
+                uids.insert(status_fields(&status).0);
+            }
+        }
+        match uids.into_iter().collect::<Vec<_>>().as_slice() {
+            [] => u32::MAX,
+            [Some(uid)] => *uid,
+            _ => panic!("{fixture}: the processes with an io file are not of one user"),
+        }
+    }
+
+    /// Two processes after the others: one of root in a system service, whose name the capture does not keep, and a user's one after it that gets the next number
+    fn add_late_processes(root: &Path) {
+        let started = 4_194_304;
+        let daemon = stat_of(1600, b"daemon-x", started);
+        process(root, 1600, &daemon, Some(0), b"daemon-x");
+        put_file(root, "proc/1600/cmdline", b"daemon-x: priv\0");
+        put_file(
+            root,
+            "proc/1600/cgroup",
+            b"0::/system.slice/daemon.service\n",
+        );
+        let late = stat_of(1601, b"late", started);
+        process(root, 1601, &late, Some(4711), b"late");
+        put_file(root, "proc/1601/cmdline", b"/home/alice/late\0");
+        let scope = b"0::/user.slice/user-4711.slice/session-2.scope\n";
+        put_file(root, "proc/1601/cgroup", scope);
+    }
+
+    #[test]
+    fn only_proc_and_a_number_is_a_stand_in() {
+        for (comm, stand_in) in [
+            (&b"proc"[..], false),
+            (b"proc12", true),
+            (b"proc1x", false),
+            (b"Proc1", false),
+            (b"procd", false),
+            (b"xproc1", false),
+        ] {
+            assert_eq!(is_comm_stand_in(comm), stand_in, "{comm:?}");
+        }
+    }
+
+    #[test]
+    fn every_recorded_host_captures_to_itself() {
+        let hosts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/hosts");
+        let mut checked = 0;
+        for entry in fs::read_dir(hosts).unwrap() {
+            let entry = entry.unwrap();
+            let fixture = entry.file_name().into_string().unwrap();
+            if !entry.path().is_dir() || fixture == HAND_WRITTEN {
+                continue;
+            }
+            checked += 1;
+            let root = entry.path();
+            let params = Params {
+                own_uid: own_uid_of(&fixture, &root),
+                ..Params::new(0)
+            };
+            let mut bytes = Vec::new();
+            capture(&root, params, |chunk| {
+                bytes.extend_from_slice(chunk);
+                Ok(())
+            })
+            .unwrap_or_else(|error| panic!("{fixture}: {error}"));
+            let differ = differing(&tree_of(&root), &tree_of_archive(&bytes));
+            assert!(
+                differ.is_empty(),
+                "{fixture}: the capture of the tree differs from it at {} members, the first {:?}",
+                differ.len(),
+                &differ[..differ.len().min(10)]
+            );
+        }
+        assert!(checked > 0, "no recorded host in tests/fixtures/hosts");
+    }
+
+    #[test]
+    fn an_extracted_capture_captures_to_itself() {
+        let root = hostile_root("again");
+        add_late_processes(&root);
+        let first = archive_of(&root, Params::new(OWN));
+        let copy = temp_dir("again-copy");
+        write_members(&copy, &first);
+        let second = archive_of(&copy, Params::new(OWN));
+        let differ = differing(&tree_of_archive(&first), &tree_of_archive(&second));
+        assert!(
+            differ.is_empty(),
+            "the capture of an extracted capture differs at {differ:?}"
+        );
+        assert!(first == second, "the two archives differ in their bytes");
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&copy).unwrap();
+    }
+
+    #[test]
+    fn a_name_planted_in_an_extracted_capture_is_redacted_again() {
+        let root = hostile_root("planted");
+        let copy = temp_dir("planted-copy");
+        write_members(&copy, &archive_of(&root, Params::new(OWN)));
+        let clean = tree_of_archive(&archive_of(&copy, Params::new(OWN)));
+        assert!(differing(&tree_of(&copy), &clean).is_empty());
+
+        // The process of the helper's own user, named `proc2` by the first capture
+        for (member, from, to) in [
+            ("proc/1300/status", "Name:\tproc2\n", "Name:\talice\n"),
+            ("proc/1300/stat", "(proc2)", "(alice)"),
+        ] {
+            let path = copy.join(member);
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains(from), "{member}");
+            fs::write(&path, text.replace(from, to)).unwrap();
+        }
+        let again = tree_of_archive(&archive_of(&copy, Params::new(OWN)));
+        assert_eq!(
+            differing(&tree_of(&copy), &again),
+            ["proc/1300/stat", "proc/1300/status"]
+        );
+        for (name, (_, held)) in &again {
+            assert!(!contains(held, b"alice"), "{name} holds the planted name");
+        }
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&copy).unwrap();
     }
 
     /// One mountinfo line whose fields come from short lists, each now and then replaced by noise
