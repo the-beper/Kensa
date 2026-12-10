@@ -9,6 +9,8 @@
 
 #include <algorithm>
 
+Q_LOGGING_CATEGORY(lcGraph, "kensa.graph", QtWarningMsg)
+
 namespace {
 // What a node takes on the render thread
 class HistoryNode : public QSGNode {
@@ -85,9 +87,12 @@ class HistoryNode : public QSGNode {
             geometry->markVertexDataDirty();
             node->markDirty(QSGNode::DirtyGeometry);
         }
-        m_stats->lastRebuildNanoseconds = timer.nsecsElapsed();
+        const qint64 nanoseconds = timer.nsecsElapsed();
+        m_stats->lastRebuildNanoseconds = nanoseconds;
         m_stats->vertices = m_vertices * m_seriesCount;
-        ++m_stats->rebuilds;
+        if (++m_stats->rebuilds % 60 == 0)
+            qCDebug(lcGraph, "rebuild %lld us, %d vertices",
+                    static_cast<long long>(nanoseconds / 1000), m_vertices * m_seriesCount);
     }
 
   private:

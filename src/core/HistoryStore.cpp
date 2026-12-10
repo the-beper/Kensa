@@ -55,9 +55,10 @@ void HistoryStore::setCapacity(int capacity)
 
 void HistoryStore::pushTick(std::span<const float> values)
 {
-    const size_t count = std::min(values.size(), m_series.size());
-    for (size_t i = 0; i < count; ++i)
-        m_series[i].push(values[i]);
+    // A series the span leaves out gets NaN, so that it stays in step with the others and its line breaks
+    constexpr float none = std::numeric_limits<float>::quiet_NaN();
+    for (size_t i = 0; i < m_series.size(); ++i)
+        m_series[i].push(i < values.size() ? values[i] : none);
     Q_EMIT changed();
 }
 

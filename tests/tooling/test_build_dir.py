@@ -13,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = "build/build-dir.sh"
-KINDS = ("check", "dev", "gnu-static", "stress", "asan")
+KINDS = ("check", "dev", "dev-release", "gnu-static", "stress", "asan")
 USERS = ("build/check.sh", "build/dev-run.sh", "build/stress.sh", "build/flatpak/gnu-static-fallback.sh")
 
 

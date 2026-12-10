@@ -5,12 +5,16 @@
 #include "core/HistoryStore.h"
 #include "ui/HistoryGeometry.h"
 
+#include <QLoggingCategory>
 #include <QPointer>
 #include <QQuickItem>
 #include <QtQml/qqmlregistration.h>
 
 #include <atomic>
 #include <memory>
+
+// Off by default; QT_LOGGING_RULES=kensa.graph.debug=true logs the time and the vertex count of every 60th rebuild
+Q_DECLARE_LOGGING_CATEGORY(lcGraph)
 
 // What the render thread reports about the graph; the item reads it from the GUI thread
 struct HistoryStats {
@@ -22,7 +26,7 @@ struct HistoryStats {
 // The plain-data copy of what one frame draws, taken in updatePolish() on the GUI thread; copies share the sample list
 struct HistorySnapshot {
     HistoryParams params;
-    // Series after series, params.points samples each, oldest first, NaN where a series has no sample yet
+    // Series after series, params.points samples each, oldest first, NaN where a series has no sample (none yet, or a tick that left it out), which breaks its line
     QList<float> samples;
     // Series per geometry node
     int seriesPerNode = 1;

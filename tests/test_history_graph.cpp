@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Kensa contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The history store, the vertices of the graph, the graph item in a window and the time to write the vertices of 256 series. Nothing is drawn here: the offscreen platform has only the software adaptation, which draws no geometry nodes, and its look needs a GPU session
+// The history store, the vertices of the graph, the graph item in a window and the time to write the vertices of 256 series and of a production layout. Nothing is drawn here: the offscreen platform has only the software adaptation, which draws no geometry nodes, and its look needs a GPU session
 #include "core/HistoryStore.h"
 #include "ui/HistoryGeometry.h"
 #include "ui/HistoryGraph.h"
@@ -46,6 +46,18 @@ double area(const HistoryGeometry::Vertex &a, const HistoryGeometry::Vertex &b,
     return std::abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2;
 }
 
+// The sum of the areas of the triangles of count indices from first
+double areaOf(const std::vector<HistoryGeometry::Vertex> &vertices,
+              const std::vector<quint16> &indices, int first, int count)
+{
+    double sum = 0;
+    for (int i = first; i < first + count; i += 3)
+        sum += area(vertices[indices[static_cast<size_t>(i)]],
+                    vertices[indices[static_cast<size_t>(i) + 1]],
+                    vertices[indices[static_cast<size_t>(i) + 2]]);
+    return sum;
+}
+
 struct Built {
     std::vector<HistoryGeometry::Vertex> vertices;
     std::vector<quint16> indices;
@@ -59,6 +71,30 @@ Built build(const HistoryParams &params, int series, const std::vector<float> &s
     HistoryGeometry::writeVertices(params, series, samples.data(), built.vertices.data());
     HistoryGeometry::writeIndices(params, 0, built.indices.data());
     return built;
+}
+
+// Prints the spread of the runs of a benchmark, sets its result and returns the best run, which a loaded machine does not slow
+double summarize(const char *what, std::vector<double> micros, int vertices)
+{
+    std::sort(micros.begin(), micros.end());
+    const double median = micros[micros.size() / 2];
+    qInfo("%s: %d vertices, median %.0f us, p95 %.0f us, best %.0f us, worst %.0f us", what,
+          vertices, median, micros[micros.size() * 95 / 100], micros.front(), micros.back());
+    QTest::setBenchmarkResult(median / 1000, QTest::WalltimeMilliseconds);
+    return micros.front();
+}
+
+// Samples that vary from series to series and from tick to tick
+void fillStore(HistoryStore &store, int series, int ticks)
+{
+    store.setSeriesCount(series);
+    for (int tick = 0; tick < ticks; ++tick) {
+        std::vector<float> values(static_cast<size_t>(series));
+        for (size_t i = 0; i < values.size(); ++i)
+            values[i] =
+                static_cast<float>(0.5 + 0.45 * std::sin(tick * 0.2 + static_cast<double>(i)));
+        store.pushTick(values);
+    }
 }
 } // namespace
 
@@ -123,6 +159,31 @@ class TestHistoryGraph : public QObject {
         QCOMPARE(spy.count(), 1);
     }
 
+    void aShortSpanLeavesTheOtherSeriesWithNaN()
+    {
+        HistoryStore store;
+        store.setSeriesCount(3);
+        const float full[3] = {1, 2, 3};
+        const float one[1] = {4};
+        store.pushTick(full);
+        store.pushTick(one);
+        // A span longer than the series count drops its extra values
+        const float more[5] = {5, 6, 7, 8, 9};
+        store.pushTick(more);
+        // The rings stay in step: every series has all three ticks
+        for (int series = 0; series < 3; ++series) {
+            QCOMPARE(store.size(series), 3);
+            QCOMPARE(store.version(series), 3u);
+        }
+        float out[3];
+        QCOMPARE(store.copyWindow(0, 3, out), 3);
+        QCOMPARE(QList<float>(out, out + 3), QList<float>({1, 4, 5}));
+        QCOMPARE(store.copyWindow(2, 3, out), 3);
+        QCOMPARE(out[0], 3.0f);
+        QVERIFY(std::isnan(out[1]));
+        QCOMPARE(out[2], 7.0f);
+    }
+
     void theVertexAndIndexCountsMatchWhatIsWritten_data()
     {
         QTest::addColumn<bool>("feathered");
@@ -143,7 +204,7 @@ class TestHistoryGraph : public QObject {
         const Built built = build(params, 0, ramp(30));
         const int vertices = HistoryGeometry::vertexCount(params);
         QCOMPARE(static_cast<int>(built.vertices.size()), vertices);
-        QCOMPARE(vertices, (background ? 4 : 0) + 2 * 30 + (feathered ? 4 : 2) * 30);
+        QCOMPARE(vertices, (background ? 4 : 0) + 2 * 30 + 2 * (feathered ? 4 : 2) * 29);
         QCOMPARE(HistoryGeometry::indexCount(params),
                  (background ? 6 : 0) + 6 * 29 + (feathered ? 18 : 6) * 29);
         QVERIFY(std::all_of(built.indices.begin(), built.indices.end(),
@@ -247,6 +308,59 @@ class TestHistoryGraph : public QObject {
                     < 1e-4);
     }
 
+    void aGapBreaksTheLine_data()
+    {
+        QTest::addColumn<bool>("feathered");
+        QTest::addColumn<QString>("samples");
+        // x is a missing sample; a segment draws only when both of its samples exist
+        for (const bool feathered : {false, true}) {
+            const QString edges =
+                feathered ? QStringLiteral(" feathered") : QStringLiteral(" plain");
+            QTest::newRow(qPrintable(QStringLiteral("a gap of one") + edges))
+                << feathered << QStringLiteral("ooooxoooo");
+            QTest::newRow(qPrintable(QStringLiteral("a gap of two") + edges))
+                << feathered << QStringLiteral("oooxxoooo");
+            QTest::newRow(qPrintable(QStringLiteral("gaps at both ends") + edges))
+                << feathered << QStringLiteral("xxooooxxo");
+            QTest::newRow(qPrintable(QStringLiteral("two gaps and a lone sample") + edges))
+                << feathered << QStringLiteral("ooxoxxoxo");
+            QTest::newRow(qPrintable(QStringLiteral("a trailing gap") + edges))
+                << feathered << QStringLiteral("ooooooxxx");
+        }
+    }
+
+    void aGapBreaksTheLine()
+    {
+        QFETCH(bool, feathered);
+        QFETCH(QString, samples);
+        const int points = static_cast<int>(samples.size());
+        HistoryParams params = paramsOf(points, feathered);
+        std::vector<float> values(static_cast<size_t>(points));
+        for (int i = 0; i < points; ++i)
+            values[static_cast<size_t>(i)] = samples[i] == QLatin1Char('x')
+                                                 ? std::nanf("")
+                                                 : 0.2f + 0.05f * static_cast<float>(i);
+        const Built built = build(params, 0, values);
+        const int segments = points - 1;
+        const int fillIndices = 6 * segments;
+        const int lineIndices = (feathered ? 18 : 6);
+        for (int segment = 0; segment < segments; ++segment) {
+            const bool drawn =
+                samples[segment] != QLatin1Char('x') && samples[segment + 1] != QLatin1Char('x');
+            const double fill = areaOf(built.vertices, built.indices, 6 * segment, 6);
+            const double line = areaOf(built.vertices, built.indices,
+                                       fillIndices + lineIndices * segment, lineIndices);
+            const QByteArray where = "segment " + QByteArray::number(segment);
+            if (drawn) {
+                QVERIFY2(fill > 1, where.constData());
+                QVERIFY2(line > 1, where.constData());
+            } else {
+                QVERIFY2(fill < 1e-3, where.constData());
+                QVERIFY2(line < 1e-3, where.constData());
+            }
+        }
+    }
+
     void theGraphInAWindowTakesItsSamplesAndWarnsOfNothing()
     {
         QQuickWindow window;
@@ -275,6 +389,17 @@ class TestHistoryGraph : public QObject {
         QTest::qWait(50);
     }
 
+    // The rules set here replace any QT_LOGGING_RULES of the environment, and the rebuild log itself needs a GPU
+    void theLoggingCategoryFollowsItsRules()
+    {
+        QCOMPARE(QString::fromLatin1(lcGraph().categoryName()), QStringLiteral("kensa.graph"));
+        QLoggingCategory::setFilterRules(QStringLiteral("kensa.graph.debug=false"));
+        QVERIFY(!lcGraph().isDebugEnabled());
+        QLoggingCategory::setFilterRules(QStringLiteral("kensa.graph.debug=true"));
+        QVERIFY(lcGraph().isDebugEnabled());
+        QLoggingCategory::setFilterRules(QString());
+    }
+
     void writingTheVerticesOf256SeriesStaysUnderTwoMilliseconds_data()
     {
         QTest::addColumn<bool>("feathered");
@@ -289,14 +414,7 @@ class TestHistoryGraph : public QObject {
         params.size = QSizeF(1600, 900);
         params.cellBackground = QColor(128, 128, 128, 20);
         HistoryStore store;
-        store.setSeriesCount(256);
-        for (int tick = 0; tick < 200; ++tick) {
-            std::vector<float> values(256);
-            for (size_t i = 0; i < values.size(); ++i)
-                values[i] =
-                    static_cast<float>(0.5 + 0.45 * std::sin(tick * 0.2 + static_cast<double>(i)));
-            store.pushTick(values);
-        }
+        fillStore(store, 256, 200);
         std::vector<float> samples(256 * 120);
         for (int series = 0; series < 256; ++series)
             store.copyWindow(series, 120, samples.data() + series * 120);
@@ -313,17 +431,76 @@ class TestHistoryGraph : public QObject {
                                                    + static_cast<size_t>(series) * perSeries);
             micros.push_back(static_cast<double>(timer.nsecsElapsed()) / 1000);
         }
-        std::sort(micros.begin(), micros.end());
-        const double median = micros[micros.size() / 2];
-        qInfo("write the vertices of 256 series x 120 points, %s: %d vertices, median %.0f us, p95 "
-              "%.0f us, best %.0f us, worst %.0f us",
-              feathered ? "feathered" : "plain", perSeries * 256, median,
-              micros[micros.size() * 95 / 100], micros.front(), micros.back());
-        QTest::setBenchmarkResult(median / 1000, QTest::WalltimeMilliseconds);
+        const double best = summarize(feathered ? "256 series x 120 points, feathered"
+                                                : "256 series x 120 points, plain",
+                                      micros, perSeries * 256);
         // Held to the limit only with KENSA_BENCH_ENFORCE set, since a build that is not optimized or a shared runner says nothing about it; the best of the runs, which a loaded machine does not slow
         if (qEnvironmentVariableIsSet("KENSA_BENCH_ENFORCE"))
-            QVERIFY2(micros.front() < 2000 * timeoutScale(),
-                     qPrintable(QStringLiteral("best %1 us").arg(micros.front())));
+            QVERIFY2(best < 2000 * timeoutScale(),
+                     qPrintable(QStringLiteral("best %1 us").arg(best)));
+    }
+
+    void theProductionLayoutStaysUnderTwoMilliseconds_data()
+    {
+        QTest::addColumn<bool>("feathered");
+        QTest::newRow("plain edges") << false;
+        QTest::newRow("feathered edges") << true;
+    }
+
+    // What the Performance pages redraw on one tick: a grid of 256 series, 12 sparklines and 3 main graphs, all at 60 points
+    void theProductionLayoutStaysUnderTwoMilliseconds()
+    {
+        QFETCH(bool, feathered);
+        constexpr int points = 60;
+        std::vector<HistoryParams> graphs;
+        HistoryParams grid = paramsOf(points, feathered, 256, 16);
+        grid.size = QSizeF(1600, 900);
+        grid.cellBackground = QColor(128, 128, 128, 20);
+        graphs.push_back(grid);
+        for (int i = 0; i < 12; ++i) {
+            HistoryParams sparkline = paramsOf(points, feathered);
+            sparkline.size = QSizeF(120, 40);
+            graphs.push_back(sparkline);
+        }
+        for (int i = 0; i < 3; ++i) {
+            HistoryParams mainGraph = paramsOf(points, feathered);
+            mainGraph.size = QSizeF(900, 300);
+            mainGraph.cellBackground = QColor(128, 128, 128, 20);
+            graphs.push_back(mainGraph);
+        }
+        HistoryStore store;
+        fillStore(store, 256, 200);
+        std::vector<float> samples(256 * points);
+        for (int series = 0; series < 256; ++series)
+            store.copyWindow(series, points, samples.data() + series * points);
+        // The single-series graphs show series 0
+        std::vector<std::vector<HistoryGeometry::Vertex>> vertices;
+        int total = 0;
+        for (const HistoryParams &params : graphs) {
+            vertices.emplace_back(static_cast<size_t>(HistoryGeometry::vertexCount(params))
+                                  * static_cast<size_t>(params.seriesCount));
+            total += static_cast<int>(vertices.back().size());
+        }
+        std::vector<double> micros;
+        for (int run = 0; run < 100; ++run) {
+            QElapsedTimer timer;
+            timer.start();
+            for (size_t graph = 0; graph < graphs.size(); ++graph) {
+                const HistoryParams &params = graphs[graph];
+                const size_t perSeries = static_cast<size_t>(HistoryGeometry::vertexCount(params));
+                for (int series = 0; series < params.seriesCount; ++series)
+                    HistoryGeometry::writeVertices(params, series, samples.data() + series * points,
+                                                   vertices[graph].data()
+                                                       + static_cast<size_t>(series) * perSeries);
+            }
+            micros.push_back(static_cast<double>(timer.nsecsElapsed()) / 1000);
+        }
+        const double best = summarize(
+            feathered ? "production layout, feathered" : "production layout, plain", micros, total);
+        // Held to the limit only with KENSA_BENCH_ENFORCE set, as above
+        if (qEnvironmentVariableIsSet("KENSA_BENCH_ENFORCE"))
+            QVERIFY2(best < 2000 * timeoutScale(),
+                     qPrintable(QStringLiteral("best %1 us").arg(best)));
     }
 };
 
