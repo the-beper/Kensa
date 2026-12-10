@@ -193,7 +193,8 @@ class Workflows(unittest.TestCase):
         self.assertRegex(triggers, r"(?m)^permissions: \{\}$")
         job = split_jobs(text)["bench"]
         self.assertEqual(runners_of(job), {ARM_RUNNER})
-        self.assertEqual(permissions_of(job), {"contents": "read", "packages": "read"})
+        self.assertEqual(permissions_of(job), {"contents": "read"})
+        self.assertIsNone(re.search(r"(?m)^\s+credentials:", job))
         self.assertNotIn("secrets.", job)
         self.assertEqual(with_of(next(step for step in steps_of(job) if "actions/checkout@" in step))["persist-credentials"], "false")
         self.assertRegex(job, r"(?m)^        shell: bash$")

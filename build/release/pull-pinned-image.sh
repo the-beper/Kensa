@@ -7,7 +7,7 @@ usage() {
     cat <<'EOF'
 usage: build/release/pull-pinned-image.sh
 
-Pulls the ghcr image kensa-flatpak by the digest flatpak_image_sha256 of build/flatpak/runtime-pins.conf, never by its mutable tag, and tags it localhost/kensa-flatpak:fedora45 for the Flatpak scripts. The digest is that of an index with one image per arch: podman picks the host's, and an image of another arch is refused. GHCR_USER and GHCR_TOKEN log podman in for the pull only.
+Pulls the ghcr image kensa-flatpak by the digest flatpak_image_sha256 of build/flatpak/runtime-pins.conf, never by its mutable tag, and tags it localhost/kensa-flatpak:fedora45 for the Flatpak scripts. The digest is that of an index with one image per arch: podman picks the host's, and an image of another arch is refused. The package is public, so the pull is anonymous.
 EOF
 }
 
@@ -39,16 +39,8 @@ case $host in
         ;;
 esac
 
-if [[ -z "${GHCR_TOKEN:-}" || -z "${GHCR_USER:-}" ]]; then
-    echo 'release-image: GHCR_TOKEN and GHCR_USER are required' >&2
-    exit 1
-fi
-
 image="ghcr.io/the-beper/kensa-flatpak@sha256:${digest}"
 # The build scripts expect the local name; only the digest reference is pulled, the mutable tag is never looked up
-printf '%s\n' "$GHCR_TOKEN" | podman login ghcr.io -u "$GHCR_USER" --password-stdin >/dev/null
-# The token stays in podman's auth file only while this script runs, whatever its outcome
-trap 'podman logout ghcr.io >/dev/null' EXIT
 podman pull "$image"
 # A pin of a single-arch image, or an index without the host's arch, gives an image that runs only under emulation, if at all
 arch=$(podman image inspect --format '{{.Architecture}}' "$image")

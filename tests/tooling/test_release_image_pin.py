@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Kensa contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""How CI and the Flatpak scripts reach the ghcr build images: by the tags of the Images workflow until its first run on main, by digest from then on; no GHCR credentials, Podman or network needed."""
+"""How CI and the Flatpak scripts reach the ghcr build images: by the tags of the Images workflow until its first run on main, by digest from then on; no Podman or network needed."""
 
 from __future__ import annotations
 
@@ -36,8 +36,6 @@ HEX = "a1" * 32
 DIGEST = "sha256:" + HEX
 IMAGE = "ghcr.io/the-beper/kensa-flatpak@" + DIGEST
 LOCAL = "localhost/kensa-flatpak:fedora45"
-LOGIN = "login ghcr.io -u kensa-test --password-stdin"
-LOGOUT = "logout ghcr.io"
 
 
 class ReleaseImagePinTest(unittest.TestCase):
@@ -63,10 +61,6 @@ class ReleaseImagePinTest(unittest.TestCase):
         fake.write_text(
             "#!/bin/sh\n"
             'printf "%s\\n" "$*" >> "$PODMAN_TEST_LOG"\n'
-            'if [ "$1" = login ]; then\n'
-            '    IFS= read -r token || exit 11\n'
-            '    [ "$token" = "$PODMAN_TEST_TOKEN" ] || exit 12\n'
-            'fi\n'
             '[ "${PODMAN_TEST_FAIL:-}" != "$1" ] || exit 45\n'
             'if [ "$1" = image ]; then printf "%s\\n" "$PODMAN_TEST_ARCH"; fi\n',
             encoding="ascii",
@@ -79,9 +73,6 @@ class ReleaseImagePinTest(unittest.TestCase):
         self.env = {
             **os.environ,
             "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
-            "GHCR_USER": "kensa-test",
-            "GHCR_TOKEN": "private-test-token",
-            "PODMAN_TEST_TOKEN": "private-test-token",
             "PODMAN_TEST_LOG": str(self.log),
             "PODMAN_TEST_ARCH": "amd64",
             "UNAME_TEST_MACHINE": "x86_64",
@@ -105,14 +96,10 @@ class ReleaseImagePinTest(unittest.TestCase):
             text=True, capture_output=True, timeout=10, check=False,
         )
 
-    def raw_calls(self) -> list[str]:
+    def calls(self) -> list[str]:
         if not self.log.exists():
             return []
         return self.log.read_text(encoding="utf-8").splitlines()
-
-    def calls(self) -> list[str]:
-        """The calls of the script apart from its logout, which test_the_token_is_logged_out_after_the_login_on_every_path reads"""
-        return [call for call in self.raw_calls() if call != LOGOUT]
 
     def reset_run(self) -> None:
         for path in (self.log, self.summary, self.output):
@@ -128,14 +115,12 @@ class ReleaseImagePinTest(unittest.TestCase):
         result = self.run_pull()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls(), [
-            LOGIN,
             f"pull {IMAGE}",
             f"image inspect --format {{{{.Architecture}}}} {IMAGE}",
             f"tag {IMAGE} {LOCAL}",
         ])
         self.assertEqual(self.summary.read_text(encoding="utf-8"), f"Flatpak build image: `{IMAGE}`\n")
         self.assertIn(IMAGE, result.stdout)
-        self.assertNotIn("private-test-token", result.stdout + result.stderr)
 
     def test_output_gets_the_digest_the_build_used(self) -> None:
         self.assertEqual(self.run_pull().returncode, 0)
@@ -145,14 +130,14 @@ class ReleaseImagePinTest(unittest.TestCase):
         del self.env["GITHUB_OUTPUT"], self.env["GITHUB_STEP_SUMMARY"]
         result = self.run_pull()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(self.calls()), 4)
+        self.assertEqual(len(self.calls()), 3)
         self.assertFalse(self.output.exists())
         self.assertFalse(self.summary.exists())
 
     def test_the_pin_file_decides_not_the_environment(self) -> None:
         self.env["flatpak_image_sha256"] = "c" * 64
         self.assertEqual(self.run_pull().returncode, 0)
-        self.assertEqual(self.calls()[1], f"pull {IMAGE}")
+        self.assertEqual(self.calls()[0], f"pull {IMAGE}")
         self.assertEqual(self.output.read_text(encoding="utf-8"), f"digest={DIGEST}\n")
 
     def test_missing_key_is_rejected_before_podman(self) -> None:
@@ -181,54 +166,18 @@ class ReleaseImagePinTest(unittest.TestCase):
                 self.pin_value(invalid)
                 self.assert_nothing_started(self.run_pull())
 
-    def test_missing_credentials_abort_before_podman(self) -> None:
-        for missing in ("GHCR_TOKEN", "GHCR_USER"):
-            with self.subTest(missing=missing):
-                saved = self.env.pop(missing)
-                result = self.run_pull()
-                self.assert_nothing_started(result)
-                self.assertIn("are required", result.stderr)
-                self.env[missing] = saved
-
-    def test_the_token_is_logged_out_after_the_login_on_every_path(self) -> None:
-        for fail, arch, expected_success in (("", "amd64", True), ("pull", "amd64", False), ("tag", "amd64", False), ("", "arm64", False)):
-            with self.subTest(fail=fail, arch=arch):
-                self.reset_run()
-                self.env["PODMAN_TEST_FAIL"], self.env["PODMAN_TEST_ARCH"] = fail, arch
-                result = self.run_pull()
-                self.assertEqual(result.returncode == 0, expected_success, result.stderr)
-                calls = self.raw_calls()
-                self.assertEqual(calls[0], LOGIN)
-                self.assertEqual(calls.count(LOGOUT), 1)
-                self.assertEqual(calls[-1], LOGOUT)
-        # A logout that fails is reported by the exit status, not hidden
-        self.reset_run()
-        self.env["PODMAN_TEST_FAIL"], self.env["PODMAN_TEST_ARCH"] = "logout", "amd64"
-        self.assertNotEqual(self.run_pull().returncode, 0)
-        self.assertEqual(self.raw_calls()[-1], LOGOUT)
-
-    def test_nothing_is_logged_out_that_was_never_logged_in(self) -> None:
-        self.env["PODMAN_TEST_FAIL"] = "login"
-        self.run_pull()
-        self.assertEqual(self.raw_calls(), [LOGIN])
-        self.reset_run()
-        self.env.pop("PODMAN_TEST_FAIL")
-        self.env["UNAME_TEST_MACHINE"] = "riscv64"
-        self.run_pull()
-        self.assertEqual(self.raw_calls(), [])
-
-    def test_login_failure_prevents_pull_and_tag(self) -> None:
-        self.env["PODMAN_TEST_FAIL"] = "login"
-        self.assertNotEqual(self.run_pull().returncode, 0)
-        self.assertEqual(self.calls(), [LOGIN])
-        self.assertFalse(self.summary.exists())
-        self.assertFalse(self.output.exists())
+    def test_the_pull_is_anonymous(self) -> None:
+        result = self.run_pull()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(call.split()[0] in ("login", "logout") for call in self.calls()), self.calls())
+        script = (ROOT / SCRIPT).read_text(encoding="utf-8")
+        for word in ("GHCR_TOKEN", "GHCR_USER", "podman login", "podman logout"):
+            self.assertNotIn(word, script)
 
     def test_pull_failure_prevents_tag(self) -> None:
         self.env["PODMAN_TEST_FAIL"] = "pull"
         self.assertNotEqual(self.run_pull().returncode, 0)
-        self.assertEqual(len(self.calls()), 2)
-        self.assertEqual(self.calls()[1], f"pull {IMAGE}")
+        self.assertEqual(self.calls(), [f"pull {IMAGE}"])
         self.assertFalse(self.summary.exists())
         self.assertFalse(self.output.exists())
 
@@ -249,7 +198,7 @@ class ReleaseImagePinTest(unittest.TestCase):
                 result = self.run_pull()
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"is {arch}, this {machine} host needs", result.stderr)
-                self.assertEqual(len(self.calls()), 3)
+                self.assertEqual(len(self.calls()), 2)
                 self.assertFalse(any(call.startswith("tag ") for call in self.calls()))
                 self.assertFalse(self.summary.exists())
                 self.assertFalse(self.output.exists())
@@ -265,7 +214,7 @@ class ReleaseImagePinTest(unittest.TestCase):
     def test_tag_failure_prevents_success_report(self) -> None:
         self.env["PODMAN_TEST_FAIL"] = "tag"
         self.assertNotEqual(self.run_pull().returncode, 0)
-        self.assertEqual(len(self.calls()), 4)
+        self.assertEqual(len(self.calls()), 3)
         self.assertFalse(self.summary.exists())
         self.assertFalse(self.output.exists())
 
@@ -334,9 +283,9 @@ class WorkflowImagePinTest(unittest.TestCase):
                 else:
                     self.assertEqual(found[0], BUILD_TAG)
                 images[name] = found[0]
-                # Credentials work for a private package and a public one alike
-                self.assertEqual(permissions_of(jobs[name])["packages"], "read")
-                self.assertIn("password: ${{ github.token }}", jobs[name])
+                # The packages are public: no token reads them
+                self.assertEqual(permissions_of(jobs[name]), {"contents": "read"})
+                self.assertIsNone(re.search(r"(?m)^\s+credentials:", jobs[name]))
         self.assertEqual(images["check"], images["gates"])
         self.assertEqual(images["check"], images["deny"])
         # The manual bench workflow runs in the same index, on the arm64 runner
@@ -369,18 +318,29 @@ class WorkflowImagePinTest(unittest.TestCase):
         if PINNED:
             self.assertEqual(len(pulls), 1)
             self.assertEqual(run_of(pulls[0]).strip(), "build/release/pull-pinned-image.sh")
-            self.assertEqual(env_of(pulls[0]), {"GHCR_TOKEN": "${{ github.token }}", "GHCR_USER": "${{ github.actor }}"})
+            self.assertEqual(env_of(pulls[0]), {})
             build = next(index for index, step in enumerate(steps) if "build/flatpak/build-flatpak.sh" in run_of(step))
             self.assertLess(steps.index(pulls[0]), build)
-            self.assertEqual(permissions_of(job), {"contents": "read", "packages": "read"})
         else:
             # build-flatpak.sh builds the image from build/flatpak/Containerfile when there is none to pull
             self.assertEqual(pulls, [])
-            self.assertEqual(permissions_of(job), {"contents": "read"})
             self.assertIn('podman image exists "$image" || podman build', (ROOT / "build/flatpak/build-flatpak.sh").read_text(encoding="utf-8"))
+        self.assertEqual(permissions_of(job), {"contents": "read"})
         for step in steps:
             self.assertNotIn("podman", run_of(step))
         self.assertEqual(GHCR_REFERENCE.findall(job), [])
+
+    def test_no_job_pulls_with_a_token(self) -> None:
+        # The packages are public: only the push path of images.yml holds a packages permission, and no container job sends credentials
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            with self.subTest(workflow=path.name):
+                text = without_comments(path.read_text(encoding="utf-8"))
+                self.assertIsNone(re.search(r"(?m)^\s+credentials:", text))
+                self.assertNotIn("GHCR_TOKEN", text)
+                self.assertNotIn("GHCR_USER", text)
+                self.assertEqual(re.findall(r"packages: (?!write\b)\w+", text), [])
+                if path.name not in ("ci.yml", "images.yml"):
+                    self.assertNotIn("packages:", text)
 
     def test_only_a_push_to_main_starts_the_job_that_may_write_packages(self) -> None:
         jobs = split_jobs(CI)
