@@ -1,16 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Kensa contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Random input for the tests that feed noise to decoders: a fixed seed, so that a failure repeats, and rounds that KENSA_FUZZ_ROUNDS multiplies for a long run by hand
+// Random input for the tests that feed noise to decoders: a fixed seed that KENSA_FUZZ_SEED changes for a new run (the same value gives the same inputs, so that a failure repeats), and rounds that KENSA_FUZZ_ROUNDS multiplies for a long run
 #pragma once
 
 #include <QByteArray>
+#include <QString>
 #include <QtGlobal>
 
 #include <algorithm>
 #include <cstdint>
 
+// The optional KENSA_FUZZ_SEED of a run: 0 when it is unset or not a whole number, which leaves the fixed seed as it is (the multiplier is the one in Noise::seeded of helper/src/noise.rs)
+inline uint64_t fuzzSeed()
+{
+    return qEnvironmentVariable("KENSA_FUZZ_SEED").toULongLong();
+}
+
 struct Noise {
-    uint64_t state = 0x9e3779b97f4a7c15ULL;
+    uint64_t state = 0x9e3779b97f4a7c15ULL ^ (fuzzSeed() * 0x9e3779b97f4a7c15ULL);
 
     uint64_t next()
     {

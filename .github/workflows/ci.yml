@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: CI
 
-# Pull requests, pushes to main, manual runs and a weekly run of main that runs only `deny` (new advisories). There is no path filter on the triggers (a skipped workflow would leave a required check pending): the `changes` job decides what runs, and `required` checks that every skip was intended
+# Pull requests, pushes to main, manual runs and a weekly run of main. The weekly run does only `deny` (new advisories) and `check`, and it and the manual runs use a hundred times the random-input rounds and the run number as the seed. There is no path filter on the triggers (a skipped workflow would leave a required check pending): the `changes` job decides what runs, and `required` checks that every skip was intended
 on:
   pull_request:
   push:
     branches: [main]
   workflow_dispatch:
   schedule:
-    - cron: "47 5 * * 1" # weekly, only `deny`
+    - cron: "47 5 * * 1" # weekly, `deny` and the long `check`
 
 permissions: {}
 
@@ -63,6 +63,9 @@ jobs:
       contents: read
       packages: read
     env:
+      # A weekly or manual run feeds the random-input tests a hundred times the rounds from a seed of its own (the run number, so that a failure repeats with the same two values); every other run keeps the fixed rounds and seed
+      KENSA_FUZZ_ROUNDS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '100' || '1' }}
+      KENSA_FUZZ_SEED: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_number || '0' }}
       # The UI tests wait this many times longer: the runner is several times slower than a development machine
       KENSA_TEST_TIMEOUT_SCALE: 3
       # The compiler cache lives outside the checkout (the REUSE gate scans it); the source and build paths are the same on every run, so the hashes match with no CCACHE_BASEDIR
@@ -131,10 +134,10 @@ jobs:
       - name: Gates
         run: build/check.sh gates
 
-  # cargo-deny (advisories, licenses, bans, sources) over the gnu and musl targets of both arches, also weekly on main because an advisory can appear without a change. The binary is not in the image: it is downloaded at its pinned version and checked by SHA-256 (the release's own .sha256 file), so a new version needs no image change
+  # cargo-deny (advisories, licenses, bans, sources) over the gnu and musl targets of both arches, also weekly on main because an advisory can appear without a change (the weekly run sets the `code` flag). The binary is not in the image: it is downloaded at its pinned version and checked by SHA-256 (the release's own .sha256 file), so a new version needs no image change
   deny:
     needs: changes
-    if: github.event_name == 'schedule' || needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

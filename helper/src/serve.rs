@@ -1644,7 +1644,7 @@ mod tests {
             "the stream ended inside a frame",
             "malformed envelope",
         ];
-        let mut noise = Noise(0x2545_f491_4f6c_dd1d);
+        let mut noise = Noise::seeded(0x2545_f491_4f6c_dd1d);
         for round in 0..fuzz_rounds(120) {
             let (mut peer, worker) = start_ready(false, no_scan);
             // Reads what the helper answers, so that no write of it can block

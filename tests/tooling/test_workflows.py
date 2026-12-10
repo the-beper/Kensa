@@ -280,9 +280,26 @@ class Workflows(unittest.TestCase):
         install = run_of(next(step for step in steps_of(job) if "cargo-deny" in run_of(step)))
         self.assertLess(install.index("sha256sum -c -"), install.index("tar -xzf"))
         self.assertLess(step_index(steps_of(job), "cargo-deny"), step_index(steps_of(job), "cargo deny --locked check"))
-        # The weekly run is the only schedule, and it reaches no other job
+        # The weekly run is the only schedule; it reaches `deny` and `check` through the `code` flag (the schedule case of test_ci_selection), and no other job
         self.assertEqual(len(re.findall(r"(?m)^  schedule:\n    - cron: .*$", CI.split("\njobs:\n", 1)[0])), 1)
-        self.assertRegex(condition_of(job), r"^github\.event_name == 'schedule' \|\| ")
+        self.assertEqual(condition_of(job), "needs.changes.outputs.code == 'true'")
+        self.assertEqual(condition_of(split_jobs(CI)["check"]), condition_of(job))
+
+    def test_the_check_job_scales_the_random_input_only_on_weekly_and_manual_runs_and_saves_its_cache_only_on_pushes(self) -> None:
+        job = split_jobs(CI)["check"]
+        env = dict(re.findall(r"^      ([A-Z_]+): (.*)$", re.search(r"^    env:\n((?:      .*\n)+)", job, flags=re.MULTILINE).group(1), flags=re.MULTILINE))
+        long_run = r"\(github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\)"
+        self.assertRegex(env["KENSA_FUZZ_ROUNDS"], rf"^\${{{{ {long_run} && '100' \|\| '1' }}}}$")
+        self.assertRegex(env["KENSA_FUZZ_SEED"], rf"^\${{{{ {long_run} && github\.run_number \|\| '0' }}}}$")
+        # The values reach the tests through env: nothing in a script interpolates them or the event
+        self.assertNotIn("${{", "".join(run_of(step) for step in steps_of(job)))
+        # No other job sets them, and the cache is saved only on a push, so a long run adds none
+        for name, other in split_jobs(CI).items():
+            if name != "check":
+                with self.subTest(job=name):
+                    self.assertNotIn("KENSA_FUZZ", other)
+        save = next(step for step in steps_of(job) if "uses: actions/cache/save@" in step)
+        self.assertRegex(save, r"(?m)^        if: always\(\) && github\.event_name == 'push'$")
 
     def test_the_images_workflow_builds_the_build_and_flatpak_images_only(self) -> None:
         build = split_jobs((WORKFLOWS / "images.yml").read_text(encoding="utf-8"))["build"]
