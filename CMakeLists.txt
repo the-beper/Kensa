@@ -135,10 +135,10 @@ file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/po/LINGUAS" KENSA_LANGUAGES REGEX "[^ 
 set(KENSA_MO_FILES)
 foreach(language IN LISTS KENSA_LANGUAGES)
     set(po_file "${CMAKE_CURRENT_SOURCE_DIR}/po/${language}.po")
-    set(mo_file "${CMAKE_CURRENT_BINARY_DIR}/locale/${language}/kensa.mo")
+    set(mo_file "${CMAKE_CURRENT_BINARY_DIR}/locale/${language}/LC_MESSAGES/kensa.mo")
     add_custom_command(
         OUTPUT "${mo_file}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/locale/${language}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/locale/${language}/LC_MESSAGES"
         COMMAND ${GETTEXT_MSGFMT_EXECUTABLE} -c -o "${mo_file}" "${po_file}"
         DEPENDS "${po_file}"
         COMMENT "Compiling the ${language} translation"
@@ -190,6 +190,12 @@ if(BUILD_TESTING)
     kensa_add_test(ui_keyboard OFFSCREEN I18N LIBS ${ui_test_libs})
     kensa_add_test(ui_helper OFFSCREEN I18N DBUS LIBS ${ui_test_libs} kensa_fakes)
     add_dependencies(test_ui_helper fake_helper)
+    # The one UI area that runs in Italian: it reads the catalogs compiled into the build tree (locale/<language>/LC_MESSAGES/kensa.mo)
+    kensa_add_test(ui_translation OFFSCREEN I18N LIBS ${ui_test_libs})
+    target_compile_definitions(test_ui_translation PRIVATE KENSA_LOCALE_DIR="${CMAKE_CURRENT_BINARY_DIR}/locale")
+    add_dependencies(test_ui_translation kensa-translations)
+    # glibc ignores the language list under the C locale: the build image carries it_IT.UTF-8 for this test
+    set_tests_properties(ui_translation PROPERTIES ENVIRONMENT_MODIFICATION "LC_ALL=set:it_IT.UTF-8")
 
     if(KENSA_PROTOTYPES)
         kensa_add_test(ui_prototypes OFFSCREEN I18N LIBS ${ui_test_libs})

@@ -60,6 +60,7 @@ path = [
     "tests/test_repo_consistency.py",
     "tests/test_ui_keyboard.cpp",
     "tests/test_ui_shell.cpp",
+    "tests/test_ui_translation.cpp",
     "tests/tooling/test_action_pins.py",
     "tests/tooling/test_build_dir.py",
     "tests/tooling/test_ci_selection.py",
