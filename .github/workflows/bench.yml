@@ -20,7 +20,7 @@ jobs:
       contents: read
     container:
       # The kensa-build index of ci.yml's check, gates and deny (the runner pulls its arm64 image from it), bumped with them
-      image: ghcr.io/the-beper/kensa-build@sha256:de33921372f5598630ff236823a007d577c9e9823058d480d62a46efff65e6e9
+      image: ghcr.io/the-beper/kensa-build@sha256:e600aba53c3390d15dcde7919b86422dfa7a8cd4b4e73dfa6afa9218e73c54e6
     env:
       KENSA_TEST_TIMEOUT_SCALE: 3
     steps:
