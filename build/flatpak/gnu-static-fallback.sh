@@ -31,7 +31,7 @@ out=$(cd "$out" && pwd)
 podman run --rm --userns=keep-id --network=host --security-opt label=disable \
     --mount "type=image,source=$build_image,destination=/buildimage" \
     -v "$sdk:/usr:ro" -v kensa-buildtmp:/buildtmp -v "$root:$root" -v "$out:/out" -w "$root" \
-    -e CARGO_HOME=/buildtmp/cargo -e CARGO_TARGET_DIR="/buildtmp/$(basename "$root")/gnu-static" \
+    -e CARGO_HOME=/buildtmp/cargo -e CARGO_TARGET_DIR="$("$root/build/build-dir.sh" gnu-static)" \
     registry.fedoraproject.org/fedora:45 sh -ceu '
         toolchain=$(echo /buildimage/opt/rust/rustup/toolchains/*-x86_64-unknown-linux-gnu)
         export PATH="$toolchain/bin:$PATH"
