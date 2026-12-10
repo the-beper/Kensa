@@ -8,12 +8,13 @@ export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
 
 usage() {
     cat >&2 <<'EOF'
-usage: build/check.sh [gates|build]
+usage: build/check.sh [gates|build|asan]
 
   gates   the checks that need no build: C++ and Rust format, cppcheck, metainfo and desktop file, translations, Python tests, REUSE, shell scripts, workflows, pins and the protocol field check
   build   Clippy, the Rust tests, the crate licenses, the CMake build with its tests, and qmllint
+  asan    the C++ tests, the UI tests included, built and run separately under AddressSanitizer and UndefinedBehaviorSanitizer; much slower than build
 
-With no argument both phases run, the gates first. CI runs them as two jobs side by side.
+With no argument, gates and build run, the gates first. CI runs them as two jobs side by side. The asan phase is neither part of the default run nor of CI.
 EOF
     exit 2
 }
@@ -22,7 +23,7 @@ step() { printf '\n== %s\n' "$*"; }
 [ "$#" -le 1 ] || usage
 phase=${1:-all}
 case $phase in
-    all | gates | build) ;;
+    all | gates | build | asan) ;;
     *) usage ;;
 esac
 
@@ -31,7 +32,7 @@ jobs=$(($(nproc) - 1))
 [ "$jobs" -ge 1 ] || jobs=1
 export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-$jobs}" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$jobs}"
 
-if [ "$phase" != build ]; then
+if [ "$phase" = all ] || [ "$phase" = gates ]; then
     step "Format (C++)"
     cpp_sources=$(find src tests \( -name '*.cpp' -o -name '*.h' \))
     # One path per argument: the word splitting is the point
@@ -84,7 +85,7 @@ if [ "$phase" != build ]; then
     python3 -I protocol/check_fields.py
 fi
 
-if [ "$phase" != gates ]; then
+if [ "$phase" = all ] || [ "$phase" = build ]; then
     step "Clippy"
     cargo clippy --locked --all-targets --all-features -- -D warnings
 
@@ -127,4 +128,29 @@ if [ "$phase" != gates ]; then
         grep -q "$qml" CMakeLists.txt || { echo "$qml is not registered in CMakeLists.txt" >&2; exit 1; }
     done
     cmake --build "$bdir" --target kensa_ui_qmllint
+fi
+
+if [ "$phase" = asan ]; then
+    step "AddressSanitizer and UndefinedBehaviorSanitizer"
+    printf 'int main(void) { return 0; }\n' | gcc -fsanitize=address,undefined -x c - -o /dev/null ||
+        { echo "gcc cannot link -fsanitize=address,undefined: the build image lacks libasan or libubsan, rebuild it from build/Containerfile" >&2; exit 1; }
+    adir=$(build/build-dir.sh asan)
+    set --
+    if command -v ccache >/dev/null 2>&1; then
+        export CCACHE_DIR="${CCACHE_DIR:-/buildtmp/ccache}"
+        set -- -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+    fi
+    flags="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1"
+    cmake -S . -B "$adir" -G Ninja -DBUILD_TESTING=ON "-DCMAKE_CXX_FLAGS=$flags" "$@"
+    cmake --build "$adir"
+    # The helper for helper_real, built unsanitized and up to date, since the test skips outside CI without it
+    cargo build --locked --all-features
+    KENSA_HELPER="$PWD/target/debug/kensa-helper"
+    [ -x "$KENSA_HELPER" ] || { echo "cargo build did not build $KENSA_HELPER" >&2; exit 1; }
+    export KENSA_HELPER
+    export ASAN_OPTIONS="detect_stack_use_after_return=1:strict_string_checks=1"
+    export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
+    # The sanitizers slow the UI tests down, as a loaded runner does
+    export KENSA_TEST_TIMEOUT_SCALE="${KENSA_TEST_TIMEOUT_SCALE:-3}"
+    ctest --test-dir "$adir" --output-on-failure --timeout 1800 -j "${CTEST_PARALLEL_LEVEL:-$jobs}"
 fi

@@ -29,7 +29,7 @@ This page covers building, checking and packaging Kensa, and the working rules. 
 | `cmake/` | `KensaTests.cmake`, the function that registers the C++ tests |
 | `build/Containerfile` | The build image: Fedora 45 with Qt 6, KDE Frameworks 6, ECM, gettext, the Rust toolchain of `rust-toolchain.toml` and the lint tools |
 | `build/build-env.sh` | Runs any command in that image: the only supported way to build and check locally |
-| `build/check.sh` | Every automated check, in two phases (gates, build) |
+| `build/check.sh` | The automated checks in two phases (gates, build), plus the optional `asan` phase: the C++ tests under AddressSanitizer and UndefinedBehaviorSanitizer |
 | `build/build-dir.sh` | Prints the build tree of this checkout in the build volume, which the build scripts use |
 | `build/dev-run.sh`, `build/dev.Containerfile` | Runs the development build on the desktop, or renders the window into PNG files |
 | `build/live-check.sh` | The checks a person runs on a desktop session with the installed Flatpak ([Live checks](#live-checks)) |
@@ -105,9 +105,10 @@ Run the whole suite before proposing a change:
 build/build-env.sh build/check.sh          # both phases, the gates first
 build/build-env.sh build/check.sh gates    # only what needs no build
 build/build-env.sh build/check.sh build    # only the builds, the tests and qmllint
+build/build-env.sh build/check.sh asan     # the C++ tests under the sanitizers, not part of the default run
 ```
 
-CI runs the same script, and a new check goes there.
+CI runs the same script (except `asan`), and a new check goes there.
 
 | Phase | Step | What runs |
 | --- | --- | --- |
@@ -126,8 +127,11 @@ CI runs the same script, and a new check goes there.
 | build | Crate licenses | `python3 build/crate_licenses.py --check` after `cargo fetch --locked`: `third_party/crate-licenses.txt`, the notices of the linked crates that every build installs, matches `Cargo.lock`. After a change of `Cargo.lock`, including Dependabot's, run `build/build-env.sh sh -c 'cargo fetch --locked && python3 build/crate_licenses.py'` and commit the file |
 | build | Build and tests | CMake and Ninja with `BUILD_TESTING=ON` in the checkout's build tree, then ctest with fewer jobs than cores |
 | build | qmllint | Every `src/qml/*.qml` must be registered in `CMakeLists.txt`, then the `kensa_ui_qmllint` target; `src/.qmllint.ini` makes any warning fail it, and a `// qmllint disable` needs a reason and the Qt version it is for ("Qt 6.11") in the `//` comment block above it, so that it is revisited when Qt moves (`test_repo_consistency` checks it) |
+| asan | Sanitizers | The C++ tests built in the checkout's `asan` tree with `-fsanitize=address,undefined` and run by ctest, leak checks included; neither in the default run nor in CI |
 
 CI (`.github/workflows/ci.yml`) runs the two phases as the `gates` and `check` jobs side by side in the build image, and the `flatpak` and `portability` jobs on both architectures ([Flatpak](#flatpak)). A `deny` job runs `cargo deny check` (advisories, licenses, bans and sources of `deny.toml`, over the gnu and musl targets of both architectures) on code changes and every Monday on `main`, with `cargo-deny` downloaded at its pinned version and checked by SHA-256 (`DENY_VERSION` and `DENY_SHA256` in `ci.yml`: the release's own `.sha256` file), so a new version needs no image change. The weekly run on `main` starts `deny` and the `check` job with the long random-input run ([Building](#building)). The `changes` job skips what a pull request cannot affect (a change of prose alone runs only `gates`, which checks its links), and the final `required` job is green only when every job that had to run passed, so it is the one check to require. CI sets `KENSA_TEST_TIMEOUT_SCALE=3` ([UI tests](#ui-tests)).
+
+`build/check.sh asan` builds the C++ tests separately in the checkout's `asan` tree (`build/build-dir.sh asan`) with AddressSanitizer and UndefinedBehaviorSanitizer, and runs them all, the UI tests included. It needs `libasan` and `libubsan` in the build image and builds the Rust helper unsanitized for `helper_real`. The phase takes much longer than `build`, so it is outside the default run and CI does not run it. Run it after changes to C++ code that owns memory or runs on several threads (object lifetimes, ownership across threads, the helper client and its frame decoding).
 
 `cargo deny --locked check` is not part of `check.sh`: only CI runs it, with the pinned `cargo-deny` that the `deny` job downloads. To run it locally, fetch the same release in the build container (take the version and checksum from `ci.yml`):
 
