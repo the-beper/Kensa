@@ -18,6 +18,14 @@ include(KDECompilerSettings NO_POLICY_SCOPE)
 # The minimums are what the KDE runtime 6.11 ships; they rise when a feature needs a newer release
 find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Widgets Quick Qml QuickControls2 DBus Network Protobuf)
 find_package(KF6 6.32 REQUIRED COMPONENTS CoreAddons I18n DBusAddons IconThemes Kirigami)
+# The QML modules the pages import and the org.kde.desktop style main.cpp selects are not linked, so only this check tells a missing one before the first start; no minimum versions, since ECM looks for kde-qmlmodule.version only under this project's install prefix and the runtime's modules are elsewhere
+include(ECMFindQmlModule)
+foreach(module QtQuick QtQuick.Controls QtQuick.Layouts QtQuick.Templates org.kde.kirigami org.kde.coreaddons org.kde.ki18n org.kde.desktop)
+    ecm_find_qmlmodule(${module} REQUIRED)
+    if(NOT ${module}-QMLModule_FOUND)
+        message(FATAL_ERROR "QML module ${module} not found")
+    endif()
+endforeach()
 qt_standard_project_setup(REQUIRES 6.11)
 # The QML files are flattened with resource aliases, so there is no extra directory whose qmldir the new behaviour of this policy would generate; set after the setup call, which turns on the policies of the Qt it requires
 qt_policy(SET QTP0004 OLD)
