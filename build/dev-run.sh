@@ -54,7 +54,6 @@ if [ -f "$kdeglobals" ]; then
 fi
 # The app's own icons are installed by the packages, not by the development tree
 set -- -v "$root/data/icons:/host-data/icons:ro" -e XDG_DATA_DIRS=/host-data:/usr/local/share:/usr/share "$@"
-# The helper that cargo built runs as the app's child: /proc/stat and /proc/meminfo are not namespaced, so the totals are the host's, while the processes would be the container's
 helper=$root/target/debug/kensa-helper
 if [ -x "$helper" ]; then
     set -- -v "$helper:/opt/kensa-helper:ro" -e KENSA_HELPER=/opt/kensa-helper "$@"
@@ -62,6 +61,7 @@ fi
 
 if [ -n "$shots" ]; then
     mkdir -p "$root/tmp/shots"
+    # The renders keep the container's own processes, so no host process name reaches a PNG; the totals are the host's in both runs, since /proc/stat and /proc/meminfo are not namespaced
     exec podman run --rm -i --userns=keep-id --network=host --security-opt label=disable \
         --tmpfs /tmp/kensa-dev:rw,mode=1777 \
         -v "$root/tmp/shots:/shots" \
@@ -71,7 +71,8 @@ if [ -n "$shots" ]; then
         -e KENSA_DEV_SHOTS=/shots -e "KENSA_DEV_STEPS=$shots" -e "KENSA_DEV_SIZE=${KENSA_DEV_SIZE:-1280x800}" \
         "$@"
 fi
-exec podman run --rm -i --userns=keep-id --network=host --security-opt label=disable \
+# The host's PID and cgroup namespaces show the helper the host's processes and cgroup paths
+exec podman run --rm -i --userns=keep-id --network=host --pid=host --cgroupns=host --security-opt label=disable \
     --device /dev/dri \
     --tmpfs /tmp/kensa-dev:rw,mode=1777 \
     -v "$runtime/$display:/host-run/$display" \
