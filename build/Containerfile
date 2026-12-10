@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 FROM registry.fedoraproject.org/fedora:45
 
-# The build and check image (localhost/kensa-build:fedora45 locally, ghcr.io/the-beper/kensa-build:fedora45 from images.yml): everything build/check.sh needs. `clang-tools-extra` has the clang-format of the style gate, `kf6-qqc2-desktop-style` the org.kde.desktop style the UI tests load, `qt6-qtgrpc-devel` the protocol tools of both ends (QtProtobuf and qtprotobufgen, and through its libprotoc dependency the protoc 3.19 of `protobuf3-compiler` that prost-build calls; Fedora's `protobuf-compiler` 33 conflicts with it), and check.sh uses `ccache` when it is there
+# The build and check image (localhost/kensa-build:fedora45 locally, ghcr.io/the-beper/kensa-build:fedora45 from images.yml): everything build/check.sh needs. `clang-tools-extra` has the clang-format of the style gate, `kf6-qqc2-desktop-style` the org.kde.desktop style the UI tests load, `qt6-qtgrpc-devel` the protocol tools of both ends (QtProtobuf and qtprotobufgen, and through its libprotoc dependency the protoc 3.19 of `protobuf3-compiler` that prost-build calls; Fedora's `protobuf-compiler` 33 conflicts with it), and check.sh uses `ccache` when it is there; `glibc-langpack-it` gives the it_IT.UTF-8 locale of the translation UI test (glibc ignores LANGUAGE under the C locale), and `libasan` and `libubsan` are the runtimes of the sanitizer build, which gcc does not pull in
 RUN dnf install -y --setopt=install_weak_deps=False \
-        gcc gcc-c++ make cmake ninja-build pkgconf-pkg-config git ccache diffutils findutils \
+        gcc gcc-c++ libasan libubsan make cmake ninja-build pkgconf-pkg-config git ccache diffutils findutils glibc-langpack-it \
         curl tar xz gzip python3 \
         clang-tools-extra cppcheck reuse \
         dbus-devel dbus-daemon libxml2 desktop-file-utils appstream gettext \
@@ -72,5 +72,5 @@ RUN set -eu; \
 # Cargo's registry and caches live in the build volume that build-env.sh mounts at /buildtmp, never in the host's ~/.cargo; a toolchain that rust-toolchain.toml names and the image lacks is an error, not a download. /opt/rust is writable by root only, so no step can replace the toolchain for a later one
 ENV CARGO_HOME=/buildtmp/cargo RUSTUP_AUTO_INSTALL=0
 
-# Links the ghcr.io package to the repository, so the workflows can pull it with GITHUB_TOKEN
+# Links the ghcr.io package to the repository, so the Images workflow can push it with GITHUB_TOKEN
 LABEL org.opencontainers.image.source="https://github.com/the-beper/Kensa"
