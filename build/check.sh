@@ -102,7 +102,7 @@ if [ "$phase" != gates ]; then
 
     step "Build and tests"
     # One build tree per checkout, so that worktrees never share one; build/stress.sh runs the tests of this tree
-    bdir=/buildtmp/$(basename "$PWD")/check
+    bdir=$(build/build-dir.sh check)
     set --
     if command -v ccache >/dev/null 2>&1; then
         export CCACHE_DIR="${CCACHE_DIR:-/buildtmp/ccache}"

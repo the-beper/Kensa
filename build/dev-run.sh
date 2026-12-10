@@ -10,7 +10,7 @@ usage() {
     cat <<'EOF'
 usage: build/dev-run.sh [--shots=STEP,...] [kensa options...]
 
-Builds the development tree of this checkout (/buildtmp/<checkout>/dev, in the volume of build/build-env.sh) and the helper with cargo, and runs Kensa from the development image (build/dev.Containerfile) on the desktop's Wayland session, with that helper as its child. Its data lives on a tmpfs, so nothing outlives the run and the Flatpak's ~/.var/app is never read or written.
+Builds the development tree of this checkout (the dev folder of build/build-dir.sh, in the volume of build/build-env.sh) and the helper with cargo, and runs Kensa from the development image (build/dev.Containerfile) on the desktop's Wayland session, with that helper as its child. Its data lives on a tmpfs, so nothing outlives the run and the Flatpak's ~/.var/app is never read or written.
 
   --shots=STEP,...   render the steps offscreen instead and save one PNG of the window per step in tmp/shots (KENSA_DEV_SIZE=WxH, default 1280x800), then exit: nothing appears on the desktop. The only step is start, the page that opens
 
@@ -30,7 +30,7 @@ if [ -z "$shots" ] && ! { [ -n "$runtime" ] && [ -n "$display" ] && [ -S "$runti
     exit 1
 fi
 
-dev=/buildtmp/$(basename "$root")/dev
+dev=$("$root/build/build-dir.sh" dev)
 if [ -z "${KENSA_DEV_NO_BUILD:-}" ]; then
     # Below the core count, as in build/check.sh; build-env.sh passes the variables on
     jobs=$(($(nproc) - 1))

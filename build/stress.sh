@@ -10,7 +10,7 @@ usage: build/stress.sh [--runs=N] [--parallel=P] TEST [FUNCTION...]
 
 Builds the test executable TEST (test_ui_shell, for example) in the build tree of build/check.sh, runs it N times (12 by default), P at a time (6 by default), each run offscreen on a private session bus under nice, and prints how many runs passed and the failing functions. FUNCTION picks test functions, all of them by default. A run that passes fewer than N times fails the script.
 
-It runs in the build image, through build/build-env.sh when started outside it, and keeps the logs of every run in /buildtmp/<checkout>/stress/TEST/.
+It runs in the build image, through build/build-env.sh when started outside it, and keeps the logs of every run in the stress folder of build/build-dir.sh, under TEST/.
 EOF
 }
 
@@ -44,10 +44,10 @@ case $test in
 esac
 
 # The build tree of build/check.sh
-bdir=/buildtmp/$(basename "$root")/check
+bdir=$("$root/build/build-dir.sh" check)
 [ -f "$bdir/build.ninja" ] || { echo "no build tree at $bdir: run build/check.sh build first" >&2; exit 1; }
 cmake --build "$bdir" --target "$test"
-out=/buildtmp/$(basename "$root")/stress/$test
+out=$("$root/build/build-dir.sh" stress)/$test
 rm -rf "$out"
 mkdir -p "$out"
 
