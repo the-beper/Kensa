@@ -166,6 +166,7 @@ Each area is one file, `tests/test_ui_<area>.cpp`, built as `test_ui_<area>` on 
 | `keyboard` | What Return and Enter do to the focused item |
 | `helper` | The helper's state line and message box on the start page, against the fake session helper |
 | `prototypes` | The prototype pages for the process tree and the core graphs (`KENSA_PROTOTYPES`), on a feed that ticks fast: the models under churn inside a `TreeView`, rows that hold still under the pointer, the header sort |
+| `translation` | The compiled Italian catalog in C++ and in the start page's explanation, read from the build tree (`locale/<language>/LC_MESSAGES/kensa.mo`) under `it_IT.UTF-8`, the one area that runs in Italian; to run one of its functions alone, set `LC_ALL=it_IT.UTF-8` |
 
 Two C++ tests of the prototypes run without the harness: `models` (the store, the tree model and the sort proxy under churn, with `QAbstractItemModelTester`, and the time of apply plus sort) and `history_graph` (the ring store, the vertices of the graph, the time to write them for 256 series). Their 2 ms limits are checked with `KENSA_BENCH_ENFORCE=1` in a Release tree, and `KENSA_BENCH_ROUNDS` sets the number of ticks. The offscreen platform draws with the software adaptation, which has no geometry nodes, so the graph item is blank there and in `build/dev-run.sh --shots`; its look needs a GPU session: `build/dev-run.sh --prototype cores` (and `--prototype processes`) opens the prototype pages, where the Edges box picks the antialiasing.
 
