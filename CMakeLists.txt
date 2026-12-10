@@ -78,6 +78,10 @@ target_link_libraries(kensa_ui PUBLIC
     Qt6::Gui Qt6::Quick Qt6::Qml Qt6::QuickControls2
     KF6::I18n KF6::I18nQml
 )
+# Qt's helper object targets (qtprotoreg, ui_resources_N, uiplugin_init) copy their parent's <target>_autogen/include but do not depend on its autogen step, so on a fresh tree they can compile before AUTOMOC creates it and -Wmissing-include-dirs (KDECompilerSettings) warns; single-config generators only, Ninja Multi-Config names the folder include_<Config>
+foreach(autogen_target kensa_protocol kensa_ui kensa_uiplugin)
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${autogen_target}_autogen/include)
+endforeach()
 
 # The prototypes of the process tree and of the graph of many series, with their pages and the fake feed that the hidden --prototype option opens: for development and the tests, off in the Flatpak
 option(KENSA_PROTOTYPES "Build the prototype pages, their models and the fake feed" ON)
