@@ -9,7 +9,7 @@ usage() {
     cat <<'EOF'
 usage: build/flatpak/test-flatpak.sh dist/Kensa-<arch>.flatpak
 
-Smoke test of a bundle that build/flatpak/build-flatpak.sh built, in a throw-away container with no desktop (offscreen Qt, a private session bus): installs it with non-default XDG folders and checks the version, the installed grants against the reviewed list, the icons at every size, the license files, the helper (static, aligned for 64 KiB pages on aarch64, its self-test in the sandbox), the start-up, the hand-over of a second launch and the data folder. The host data, portals and theming need a real session and are untested here.
+Smoke test of a bundle that build/flatpak/build-flatpak.sh built, in a throw-away container with no desktop (offscreen Qt, a private session bus): installs it with non-default XDG folders and checks the version, the installed grants against the reviewed list, the icons at every size, the license files, the helper (static, aligned for 64 KiB pages on aarch64, its self-test in the sandbox), the start-up, the start modes of the helper, the hand-over of a second launch and the data folder. The app starts twice with its kensa.* logging on: without the --talk-name=org.freedesktop.Flatpak grant it must report the missing grant, run the helper in the sandbox and apply a sample with the system part; with the grant it must reach a helper in any mode, and the mode reached is printed as information. The host data, portals and theming need a real session and are untested here.
 
 KENSA_EXPECT_VERSION is the version --version must print, the one of CMakeLists.txt by default.
 EOF
@@ -121,26 +121,84 @@ printf '%s\n' "$out" | grep -qx "arch=$arch" || fail "the helper's self-test doe
 printf '%s\n' "$out" | grep -qx "flatpak_sandbox=yes" || fail "the helper's self-test does not see the sandbox: $out"
 echo "ok: the helper's version and self-test in the sandbox"
 
-# Start the app offscreen (a real Plasma session would raise a window; here KDBusService only has to own the name) and check the bus and the log for fatal QML errors
-flatpak run --env=QT_QPA_PLATFORM=offscreen "$id" >"$HOME/app.log" 2>&1 &
+# The app starts offscreen (a real Plasma session would raise a window; here KDBusService only has to own the name) with the kensa.* log categories on, which the start modes of the helper are read from
 owned() {
     gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
         --method org.freedesktop.DBus.NameHasOwner "$id" 2>/dev/null | grep -q true
 }
-for _ in $(seq 20); do owned && break; sleep 1; done
-owned || { cat "$HOME/app.log"; fail "the app did not own $id"; }
-echo "ok: single instance owns $id"
+# The log without the line of every sample, which a run writes each second
+show_log() { grep -v 'the sample [0-9][0-9]* is applied, ' "$1" | head -n 80 >&2; }
+# wait_for LOG PATTERN SECONDS: the pattern (a basic regular expression) in the log within SECONDS, and no longer than the app lives
+wait_for() {
+    for _ in $(seq "$3"); do
+        grep -q -e "$2" "$1" && return 0
+        owned || return 1
+        sleep 1
+    done
+    return 1
+}
+# start_app LOG [FLATPAK RUN OPTION...]: starts the app and waits for its name
+start_app() {
+    log=$1
+    shift
+    flatpak run --env=QT_QPA_PLATFORM=offscreen '--env=QT_LOGGING_RULES=kensa.*=true' "$@" "$id" >"$log" 2>&1 &
+    for _ in $(seq 30); do owned && break; sleep 1; done
+    owned || { show_log "$log"; fail "the app did not own $id"; }
+}
+# KDBusService takes the name before the QML loads, so the log is read only after a hello, which the QML load precedes
+check_log() {
+    if grep -q "QQmlApplicationEngine failed to load component" "$1"; then
+        show_log "$1"
+        fail "a QML file failed to load"
+    fi
+    echo "ok: no fatal QML errors ($2)"
+}
+# stop_app LOG: the name is free again once the sandbox is gone, so the next start cannot meet the previous instance
+stop_app() {
+    flatpak kill "$id" || { show_log "$1"; fail "no running instance to stop"; }
+    for _ in $(seq 30); do owned || return 0; sleep 1; done
+    show_log "$1"
+    fail "the app still owns $id after flatpak kill"
+}
+# The waits for the helper are generous: the aarch64 runner is slow, and the first sample comes after the hello
+helper_wait=90
 
-if grep -q "QQmlApplicationEngine failed to load component" "$HOME/app.log"; then
-    cat "$HOME/app.log"
-    fail "a QML file failed to load"
-fi
-echo "ok: no fatal QML errors"
+# Without the grant the host start is refused and the app runs the helper in the sandbox
+sandboxed=$HOME/sandboxed.log
+start_app "$sandboxed" --no-talk-name=org.freedesktop.Flatpak
+# A sample implies the hello, so one wait covers both; the checks after it name what is missing
+wait_for "$sandboxed" 'the sample [0-9][0-9]* is applied, with the system part' "$helper_wait" \
+    || { show_log "$sandboxed"; fail "without the grant no sample with the system part was applied"; }
+grep -q 'no helper on the host (NoGrant): running it in the sandbox' "$sandboxed" \
+    || { show_log "$sandboxed"; fail "without the grant the app did not report the missing grant"; }
+grep -q 'the helper [0-9][0-9]* answers: version .*, mode sandboxed,' "$sandboxed" \
+    || { show_log "$sandboxed"; fail "without the grant the helper did not answer in mode sandboxed"; }
+check_log "$sandboxed" "without the grant"
+echo "ok: without the grant the helper runs in the sandbox and its samples are applied"
+stop_app "$sandboxed"
+
+# With the grant the helper starts through the Flatpak session helper. In this container that may reach a host helper or fall back to the sandbox, and neither fails the test: only a start where no helper answers does
+granted=$HOME/granted.log
+start_app "$granted"
+echo "ok: single instance owns $id"
+wait_for "$granted" 'the helper [0-9][0-9]* answers: version ' "$helper_wait" \
+    || { show_log "$granted"; fail "with the grant no helper answered"; }
+check_log "$granted" "with the grant"
+line=$(grep -e 'the helper [0-9][0-9]* answers: version ' "$granted" | tail -n 1)
+case $line in
+    *", mode host,"*) mode=host ;;
+    *", mode sandboxed,"*) mode=sandboxed ;;
+    *) show_log "$granted"; fail "the hello names no known mode: $line" ;;
+esac
+echo "ok: with the grant a helper answers in mode $mode"
+echo "info: the start with the grant reached mode $mode; the host lines of its log follow"
+grep -e 'kensa.core.host: ' "$granted" | grep -v 'the sample [0-9][0-9]* is applied, ' | sed 's/^/info: /'
 
 # A second launch hands over to the running instance and exits within the timeout
-timeout 30 flatpak run --env=QT_QPA_PLATFORM=offscreen "$id" >/dev/null 2>&1 || fail "the second launch did not hand over"
+timeout 30 flatpak run --env=QT_QPA_PLATFORM=offscreen "$id" >/dev/null 2>&1 \
+    || { show_log "$granted"; fail "the second launch did not hand over"; }
 echo "ok: second launch hands over"
-flatpak kill "$id"
+stop_app "$granted"
 
 # A Flatpak app keeps its data in its own folder under ~/.var/app, whatever the host's XDG folders say
 [ -d "$HOME/.var/app/$id" ] || fail "no data folder at ~/.var/app/$id"
