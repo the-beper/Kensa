@@ -18,13 +18,9 @@ jobs:
         shell: bash
     permissions:
       contents: read
-      packages: read
     container:
       # The kensa-build index of ci.yml's check, gates and deny (the runner pulls its arm64 image from it), bumped with them
       image: ghcr.io/the-beper/kensa-build@sha256:125f480583e38c646dcf040f7e0eb33d8640945efad30ae4f87bf3d0d6454c00
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ github.token }}
     env:
       KENSA_TEST_TIMEOUT_SCALE: 3
     steps:

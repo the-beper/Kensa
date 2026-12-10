@@ -61,7 +61,6 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      packages: read
     env:
       # A weekly or manual run feeds the random-input tests a hundred times the rounds from a seed of its own (the run number, so that a failure repeats with the same two values); every other run keeps the fixed rounds and seed
       KENSA_FUZZ_ROUNDS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '100' || '1' }}
@@ -76,10 +75,6 @@ jobs:
     container:
       # The digest of the Images run's Digest line, a literal here, in `gates` and in `deny` (the container key reads no file and no env), bumped in a reviewed commit together with flatpak_image_sha256
       image: ghcr.io/the-beper/kensa-build@sha256:125f480583e38c646dcf040f7e0eb33d8640945efad30ae4f87bf3d0d6454c00
-      # Without credentials the pull is anonymous, and ghcr answers 403 for a private image
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,13 +110,9 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      packages: read
     container:
       # The image of `check`
       image: ghcr.io/the-beper/kensa-build@sha256:125f480583e38c646dcf040f7e0eb33d8640945efad30ae4f87bf3d0d6454c00
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,16 +133,12 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      packages: read
     env:
       DENY_VERSION: "0.20.2"
       DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
     container:
       # The image of `check`
       image: ghcr.io/the-beper/kensa-build@sha256:125f480583e38c646dcf040f7e0eb33d8640945efad30ae4f87bf3d0d6454c00
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -188,7 +175,6 @@ jobs:
             runner: ubuntu-24.04-arm
     permissions:
       contents: read
-      packages: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -213,9 +199,6 @@ jobs:
 
       # The kensa-flatpak image by the digest of runtime-pins.conf, tagged as the local image build-flatpak.sh uses
       - name: Pull the pinned Flatpak image
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-          GHCR_USER: ${{ github.actor }}
         run: build/release/pull-pinned-image.sh
 
       - name: Build Flatpak
