@@ -74,6 +74,8 @@ qt_add_qml_module(kensa_ui
     OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/org/kde/kensa
     SOURCES
         src/ui/HostLauncherQml.h
+        src/ui/ReturnPressesButtons.cpp
+        src/ui/ReturnPressesButtons.h
         src/ui/SystemTotalsQml.h
     QML_FILES
         src/qml/Main.qml
@@ -185,6 +187,7 @@ if(BUILD_TESTING)
     # The UI tests, one executable per area on the shared harness tests/UiHarness.h
     set(ui_test_libs kensa_ui kensa_uiplugin Qt6::Test Qt6::Gui Qt6::Widgets Qt6::Quick Qt6::QuickControls2 Qt6::Qml KF6::I18n KF6::I18nQml KF6::IconThemes KF6::CoreAddons)
     kensa_add_test(ui_shell OFFSCREEN I18N LIBS ${ui_test_libs})
+    kensa_add_test(ui_keyboard OFFSCREEN I18N LIBS ${ui_test_libs})
     kensa_add_test(ui_helper OFFSCREEN I18N DBUS LIBS ${ui_test_libs} kensa_fakes)
     add_dependencies(test_ui_helper fake_helper)
 

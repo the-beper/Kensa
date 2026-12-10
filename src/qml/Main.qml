@@ -61,6 +61,12 @@ Kirigami.ApplicationWindow {
     visible: true
     title: KI18n.i18nc("@title:window", "Kensa")
 
+    // Return and Enter press the focused button when nothing else takes them; check boxes, switches and radio buttons stay on Space
+    ReturnPressesButtons {
+        objectName: "returnPressesButtons"
+        target: window
+    }
+
     // The development page to open instead of the start page, from the hidden --prototype option: processes or cores
     property string prototype
 

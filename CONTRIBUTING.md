@@ -161,6 +161,7 @@ Each area is one file, `tests/test_ui_<area>.cpp`, built as `test_ui_<area>` on 
 | Area | Covers |
 | --- | --- |
 | `shell` | The window and its placeholder page |
+| `keyboard` | What Return and Enter do to the focused item |
 | `helper` | The helper's state line and message box on the start page, against the fake session helper |
 | `prototypes` | The prototype pages for the process tree and the core graphs (`KENSA_PROTOTYPES`), on a feed that ticks fast: the models under churn inside a `TreeView`, rows that hold still under the pointer, the header sort |
 

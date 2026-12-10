@@ -51,4 +51,5 @@ Kensa's build, CI, packaging and test infrastructure started as copies of files 
 | Project | Revision | What came from it |
 | --- | --- | --- |
 | [Kinefin](https://github.com/the-beper/Kinefin) | `c5b4878` | The repository files, the build image and its wrappers, the checks, the CI workflows, the Flatpak scripts and gates, the UI test harness and the repository tests, the translation tooling, the entry point of the app, the message box (`src/qml/MessageBox.qml`) |
+| [Kinefin](https://github.com/the-beper/Kinefin) | `d1ef35e` | The filter that lets Return press a focused button (`src/ui/ReturnPressesButtons.cpp` and `.h`) and its test (`tests/test_ui_keyboard.cpp`) |
 | [KuickShare](https://github.com/the-beper/KuickShare), itself derived from Packet | `b555a88` | The Rust parts of the build image, the checks, CI and the Flatpak manifest, the zizmor policy, the qmllint settings, `deny.toml`, `build/crate_licenses.py` with its test and `build/license-files.txt`, and the crate sources step of the Flatpak build (a pinned `flatpak-cargo-generator.py` and the `tomlkit` wheel of the image) and the D-Bus marshalling of the spawn call (`src/core/PortalSpawn.h`) |
