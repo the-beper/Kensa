@@ -652,7 +652,8 @@ class TestHostLauncher : public QObject {
         const int silence = config.timing.silenceIntervals * config.timing.intervalMs;
         // A sample is acknowledged once the GUI thread applied it, and the watchdog starts again with that Ack: the kill comes a whole silence limit after the last applied sample
         QVERIFY2(lastApplied > 0, "the helper sent no sample before it stopped");
-        QVERIFY2(killed - lastApplied >= silence - 10,
+        // The watchdog is a coarse timer, which Qt lets fire up to 5 % of its interval early, and both readings are whole milliseconds
+        QVERIFY2(killed - lastApplied >= silence - silence / 20 - 2,
                  qPrintable(QString::number(killed - lastApplied)));
         QVERIFY2(killed - lastApplied <= silence + scaledMs(400),
                  qPrintable(QString::number(killed - lastApplied)));
