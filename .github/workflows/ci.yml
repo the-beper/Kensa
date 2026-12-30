@@ -74,7 +74,7 @@ jobs:
       CCACHE_NOHASHDIR: "1"
     container:
       # The digest of the Images run's Digest line, a literal here, in `gates` and in `deny` (the container key reads no file and no env), bumped in a reviewed commit together with flatpak_image_sha256
-      image: ghcr.io/the-beper/kensa-build@sha256:e600aba53c3390d15dcde7919b86422dfa7a8cd4b4e73dfa6afa9218e73c54e6
+      image: ghcr.io/the-beper/kensa-build@sha256:3339d201c50857b108ab7093551b8738fed7a9aca89b86f1b7d7750c30bd64da
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -112,7 +112,7 @@ jobs:
       contents: read
     container:
       # The image of `check`
-      image: ghcr.io/the-beper/kensa-build@sha256:e600aba53c3390d15dcde7919b86422dfa7a8cd4b4e73dfa6afa9218e73c54e6
+      image: ghcr.io/the-beper/kensa-build@sha256:3339d201c50857b108ab7093551b8738fed7a9aca89b86f1b7d7750c30bd64da
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -138,7 +138,7 @@ jobs:
       DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
     container:
       # The image of `check`
-      image: ghcr.io/the-beper/kensa-build@sha256:e600aba53c3390d15dcde7919b86422dfa7a8cd4b4e73dfa6afa9218e73c54e6
+      image: ghcr.io/the-beper/kensa-build@sha256:3339d201c50857b108ab7093551b8738fed7a9aca89b86f1b7d7750c30bd64da
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
