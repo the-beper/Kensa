@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 app-id: io.github.the_beper.Kensa
 runtime: org.kde.Platform
-runtime-version: "6.11"
+runtime-version: "6.12"
 sdk: org.kde.Sdk
 command: kensa
 # A standalone .flatpak bundle carries no separate locale extension: keep every catalog in /app/share/locale so the installed app is translated

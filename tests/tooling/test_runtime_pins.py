@@ -83,7 +83,7 @@ class RuntimePinsTest(unittest.TestCase):
     def test_shared_pins_validate_from_another_directory(self) -> None:
         result = self.run_verify()
         self.assertEqual(result.returncode, 0, result.stderr)
-        for ref in ("org.kde.Sdk//6.11", "org.kde.Platform//6.11"):
+        for ref in ("org.kde.Sdk//6.12", "org.kde.Platform//6.12"):
             self.assertIn(ref, result.stdout)
 
     def test_shell_loads_the_shared_immutable_pins(self) -> None:
@@ -94,7 +94,7 @@ class RuntimePinsTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         values = result.stdout.splitlines()
-        self.assertEqual(values[:2], ["org.kde.Sdk//6.11", "org.kde.Platform//6.11"])
+        self.assertEqual(values[:2], ["org.kde.Sdk//6.12", "org.kde.Platform//6.12"])
         commits = values[2:]
         self.assertEqual(len(commits), len(COMMIT_KEYS))
         for commit in commits:
@@ -147,10 +147,10 @@ class RuntimePinsTest(unittest.TestCase):
     def test_duplicate_unknown_and_unsafe_shell_assignments_are_rejected(self) -> None:
         original = self.read(PIN_FILE)
         for extra, message in (
-            ("sdk=org.kde.Sdk//6.11\n", "duplicate"),
+            ("sdk=org.kde.Sdk//6.12\n", "duplicate"),
             ("other=anything\n", "unknown"),
             ("sdk=$(rm -rf anything)\n", "invalid"),
-            ("export sdk=org.kde.Sdk//6.11\n", "invalid"),
+            ("export sdk=org.kde.Sdk//6.12\n", "invalid"),
             ("# extra harmless comment\n; echo dangerous\n", "invalid"),
         ):
             with self.subTest(extra=extra):
@@ -166,7 +166,7 @@ class RuntimePinsTest(unittest.TestCase):
                 self.write(PIN_FILE, original)
 
     def test_manifest_runtime_upgrade_requires_corresponding_pin_upgrade(self) -> None:
-        self.change(MANIFEST, 'runtime-version: "6.11"', 'runtime-version: "6.12"')
+        self.change(MANIFEST, 'runtime-version: "6.12"', 'runtime-version: "6.13"')
         self.assert_fails("does not match manifest")
 
     def test_missing_duplicate_or_wrong_manifest_fields_are_rejected(self) -> None:
@@ -175,7 +175,7 @@ class RuntimePinsTest(unittest.TestCase):
             ("runtime: org.kde.Platform\n", "", "exactly one top-level runtime"),
             ("sdk: org.kde.Sdk\n", "sdk: org.kde.Sdk\nsdk: org.kde.Sdk\n", "exactly one top-level sdk"),
             ("sdk: org.kde.Sdk\n", "sdk: org.gnome.Sdk\n", "must use the KDE Platform and SDK"),
-            ('runtime-version: "6.11"\n', 'runtime-version: "latest"\n', "invalid Flatpak runtime-version"),
+            ('runtime-version: "6.12"\n', 'runtime-version: "latest"\n', "invalid Flatpak runtime-version"),
         ):
             with self.subTest(old=old, new=new):
                 self.write(MANIFEST, original.replace(old, new))

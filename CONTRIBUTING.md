@@ -136,8 +136,8 @@ CI (`.github/workflows/ci.yml`) runs the two phases as the `gates` and `check` j
 `cargo deny --locked check` is not part of `check.sh`: only CI runs it, with the pinned `cargo-deny` that the `deny` job downloads. To run it locally, fetch the same release in the build container (take the version and checksum from `ci.yml`):
 
 ```sh
-build/build-env.sh sh -c 'd=/buildtmp/tools/cargo-deny; mkdir -p $d && cd $d && v=0.20.2 && t=cargo-deny-$v-x86_64-unknown-linux-musl.tar.gz &&
-    curl -fsSLO https://github.com/EmbarkStudios/cargo-deny/releases/download/$v/$t && echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  $t" | sha256sum -c - &&
+build/build-env.sh sh -c 'd=/buildtmp/tools/cargo-deny; mkdir -p $d && cd $d && v=0.22.3 && t=cargo-deny-$v-x86_64-unknown-linux-musl.tar.gz &&
+    curl -fsSLO https://github.com/EmbarkStudios/cargo-deny/releases/download/$v/$t && echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $t" | sha256sum -c - &&
     tar -xzf $t --strip-components=1 && cd - && PATH=$d:$PATH cargo deny --locked check'
 ```
 
@@ -203,7 +203,7 @@ build/flatpak/test-flatpak.sh "dist/Kensa-$(uname -m).flatpak"
 build/flatpak/lint-flatpak.sh       # Flathub's linter on the metainfo and dist/flatpak-repo
 ```
 
-The scripts run flatpak-builder and flatpak in throw-away containers of the Flatpak image (`build/flatpak/Containerfile`) and refuse anything but rootless podman. The runtimes and the builder's state live in podman volumes named after `kensa-flatpak`, so nothing is installed on the host. The build compiles a copy of the files that git tracks or would track (`git ls-files --cached --others --exclude-standard`), so ignored folders and the ones `.git/info/exclude` names are never copied into the build. The build installs `org.kde.Sdk//6.11` and `org.kde.Platform//6.11` at the commits that `build/flatpak/runtime-pins.conf` records for the host's architecture, and generates `build/flatpak/cargo-sources.json` (git-ignored) from `Cargo.lock` with a pinned `flatpak-cargo-generator.py`, so the helper's crates come in as sources and the build stays offline; the generator needs `python3-aiohttp` and the pinned `tomlkit` wheel of the Flatpak image.
+The scripts run flatpak-builder and flatpak in throw-away containers of the Flatpak image (`build/flatpak/Containerfile`) and refuse anything but rootless podman. The runtimes and the builder's state live in podman volumes named after `kensa-flatpak`, so nothing is installed on the host. The build compiles a copy of the files that git tracks or would track (`git ls-files --cached --others --exclude-standard`), so ignored folders and the ones `.git/info/exclude` names are never copied into the build. The build installs `org.kde.Sdk//6.12` and `org.kde.Platform//6.12` at the commits that `build/flatpak/runtime-pins.conf` records for the host's architecture, and generates `build/flatpak/cargo-sources.json` (git-ignored) from `Cargo.lock` with a pinned `flatpak-cargo-generator.py`, so the helper's crates come in as sources and the build stays offline; the generator needs `python3-aiohttp` and the pinned `tomlkit` wheel of the Flatpak image.
 
 The manifest, `build/flatpak/io.github.the_beper.Kensa.yml`, has two modules:
 

@@ -19,7 +19,7 @@ DEFAULT_MANIFEST = Path(__file__).resolve().parent.parent / "flatpak" / f"{APP_I
 IDENTITY = {
     "app-id": APP_ID,
     "runtime": "org.kde.Platform",
-    "runtime-version": "6.11",
+    "runtime-version": "6.12",
     "sdk": "org.kde.Sdk",
     "command": "kensa",
 }

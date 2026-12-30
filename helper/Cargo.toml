@@ -20,8 +20,8 @@ spikes = ["dep:zbus", "dep:zruntime"]
 libc = "0.2"
 # prost carries the protocol messages; prost-build runs protoc at build time without the formatter
 prost = "0.14"
-zbus = { version = "6.6", default-features = false, features = ["proxy", "default-rt"], optional = true }
-zruntime = { version = "0.2", default-features = false, features = ["runtime", "helper"], optional = true }
+zbus = { version = "6.11", default-features = false, features = ["proxy", "default-rt"], optional = true }
+zruntime = { version = "0.3", default-features = false, features = ["runtime", "helper"], optional = true }
 
 [[test]]
 name = "systemd_bus"
@@ -31,7 +31,7 @@ required-features = ["spikes"]
 [dev-dependencies]
 # prost-types reads the descriptor set that the renderer of the golden frames walks; it is already in the tree through prost-build
 prost-types = "0.14"
-zbus = { version = "6.6", default-features = false, features = ["proxy", "service", "default-rt"] }
+zbus = { version = "6.11", default-features = false, features = ["proxy", "service", "default-rt"] }
 
 [build-dependencies]
 prost-build = { version = "0.14", default-features = false }

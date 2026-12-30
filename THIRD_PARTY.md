@@ -9,7 +9,7 @@ Kensa is GPL-3.0-or-later. This page lists the code from other projects that it 
 
 ## From the KDE runtime
 
-The Flatpak runs on `org.kde.Platform` 6.11 from Flathub. These libraries come with it and are not part of the bundle:
+The Flatpak runs on `org.kde.Platform` 6.12 from Flathub. These libraries come with it and are not part of the bundle:
 
 | Component | Used for | License |
 | --- | --- | --- |
@@ -34,12 +34,11 @@ The crates from crates.io below are the helper's. `prost` and `bytes` are linked
 | --- | --- |
 | [zbus](https://github.com/z-galaxy/zbus) | The D-Bus client for systemd on the system bus and the user manager, with only the `proxy` and `default-rt` features: no tokio, no async-io |
 | [zruntime](https://github.com/z-galaxy/zruntime) | The single-threaded runtime of zbus; the helper names it only to put a deadline on a wait, and it is already a dependency of zbus |
-| `zbus_utils`, `zcheapstr`, `endi`, `winnow`, `ordered-stream`, `futures-core`, `futures-io`, `pin-project-lite`, `hex`, `uuid`, `memchr` | Dependencies of zbus and zruntime: the wire format, strings, endianness, parsing, streams and identifiers |
+| `zbus_utils`, `zcheapstr`, `endi`, `winnow`, `ordered-stream`, `futures-core`, `futures-io`, `pin-project-lite`, `hex`, `uuid`, `memchr`, `zocket`, `bitflags` | Dependencies of zbus and zruntime: the wire format, strings, endianness, parsing, streams, identifiers, unix sockets and flags |
 | [prost](https://github.com/tokio-rs/prost), `prost-derive`, [bytes](https://github.com/tokio-rs/bytes) | The protobuf messages of `protocol/kensa.proto` and their encoding; `prost-derive` is a proc-macro and `bytes` is linked into the helper |
-| `prost-build`, `prost-types` (also a dev-dependency: the helper's tests read the descriptor set with it), `petgraph`, `indexmap`, `hashbrown`, `foldhash` (Zlib), `fixedbitset`, `multimap`, `itertools`, `either`, `heck`, `regex`, `regex-automata`, `regex-syntax`, `aho-corasick`, `anyhow`, `tempfile`, `fastrand`, `once_cell`, `log`, `equivalent` | Run only in `helper/build.rs`, which turns the `.proto` into Rust with the `protoc` of the build image or the SDK; none is linked into the helper |
+| `prost-build`, `prost-types` (also a dev-dependency: the helper's tests read the descriptor set with it), `petgraph`, `indexmap`, `hashbrown`, `foldhash` (Zlib), `fixedbitset`, `multimap`, `itertools`, `either`, `heck`, `regex`, `regex-automata`, `regex-syntax`, `aho-corasick`, `anyhow`, `tempfile`, `rustix`, `linux-raw-sys`, `errno`, `fastrand`, `once_cell`, `log`, `equivalent` | Run only in `helper/build.rs`, which turns the `.proto` into Rust with the `protoc` of the build image or the SDK; none is linked into the helper |
 | [libc](https://github.com/rust-lang/libc) | The declarations of the system calls in the helper's `sys` module (`pidfd_open`, `pidfd_send_signal`, `prctl`, `close`, `clock_gettime`, `sysconf`, `geteuid`); zbus and zruntime use it too |
 | `serde`, `serde_core` | Serialisation of D-Bus messages |
-| `rustix`, `linux-raw-sys`, `socket2`, `errno`, `bitflags` | System calls and unix sockets under zbus and zruntime |
 | `proc-macro2`, `quote`, `syn`, `unicode-ident` | Listed by `build/crate_licenses.py` because `zbus_utils` depends on them; the other crates of the macros run in the compiler and are not listed |
 
 A crate needs a reason in its pull request, and a row here.

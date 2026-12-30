@@ -22,8 +22,8 @@ esac
 [ "$(podman info --format '{{.Host.Security.Rootless}}')" = true ] || { echo "gnu-static-fallback.sh needs rootless podman" >&2; exit 1; }
 podman image exists "$build_image" || { echo "no $build_image image: run build/build-env.sh true first" >&2; exit 1; }
 volume=$(podman volume inspect kensa-flatpak --format '{{.Mountpoint}}' 2>/dev/null) || { echo "no kensa-flatpak volume: run build/flatpak/build-flatpak.sh first" >&2; exit 1; }
-sdk=$volume/runtime/org.kde.Sdk/x86_64/6.11/active/files
-[ -d "$sdk" ] || { echo "no org.kde.Sdk//6.11 for x86_64 in the kensa-flatpak volume: run build/flatpak/build-flatpak.sh first" >&2; exit 1; }
+sdk=$volume/runtime/org.kde.Sdk/x86_64/6.12/active/files
+[ -d "$sdk" ] || { echo "no org.kde.Sdk//6.12 for x86_64 in the kensa-flatpak volume: run build/flatpak/build-flatpak.sh first" >&2; exit 1; }
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
