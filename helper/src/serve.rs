@@ -309,7 +309,7 @@ impl Slots {
     /// A slot of the class, or `None` when it is full
     fn enter(&self) -> Option<Slot> {
         self.taken
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
                 (taken < self.limit).then_some(taken + 1)
             })
             .ok()

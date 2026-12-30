@@ -18,7 +18,7 @@ Kirigami.Page {
     property alias helper: helper
     property alias tree: tree
     property alias proxy: proxy
-    property alias view: view
+    property alias view: processView
 
     readonly property var columnTitles: [
         KI18n.i18nc("@title:column", "Name"),
@@ -31,7 +31,7 @@ Kirigami.Page {
 
     function columnWidthOf(column: int): real {
         if (column === AppTreeModel.NameColumn)
-            return Math.max(Kirigami.Units.gridUnit * 12, view.width - numberWidth * 4);
+            return Math.max(Kirigami.Units.gridUnit * 12, processView.width - numberWidth * 4);
         return numberWidth;
     }
 
@@ -95,7 +95,7 @@ Kirigami.Page {
         Row {
             id: header
             Layout.fillWidth: true
-            Layout.leftMargin: -view.contentX
+            Layout.leftMargin: -processView.contentX
 
             Repeater {
                 model: page.columnTitles
@@ -118,7 +118,7 @@ Kirigami.Page {
         }
 
         TreeView {
-            id: view
+            id: processView
 
             objectName: "processTree"
             Layout.fillWidth: true

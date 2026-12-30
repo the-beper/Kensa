@@ -14,7 +14,7 @@ Kirigami.Page {
     objectName: "graphsPage"
     property alias helper: helper
     property alias graph: graph
-    property alias history: history
+    property alias history: historyStore
     // What the render thread last reported, read once a second
     property real rebuild: 0
     property int vertices: 0
@@ -22,12 +22,12 @@ Kirigami.Page {
     title: KI18n.i18nc("@title", "Cores")
 
     HistoryStore {
-        id: history
+        id: historyStore
     }
 
     PrototypeFeed {
         id: helper
-        history: history
+        history: historyStore
         coreCount: 256
         interval: 1000
         running: true
@@ -64,7 +64,7 @@ Kirigami.Page {
             objectName: "coreGraph"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            store: history
+            store: historyStore
             columns: 16
             points: 120
             colors: [Kirigami.Theme.highlightColor]
